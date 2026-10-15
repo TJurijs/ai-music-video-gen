@@ -72,6 +72,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 // Projects
 // ---------------------------------------------------------------------------
 export const api = {
+  providers: {
+    status: () => request<{ openrouter: boolean; heygen: boolean; fal: boolean }>("/providers"),
+  },
   projects: {
     list: () => request<Project[]>("/projects"),
     get: (id: number) => request<Project>(`/projects/${id}`),
@@ -180,7 +183,7 @@ export const api = {
       request<Scene>("/scenes", { method: "POST", body: JSON.stringify(data) }),
     update: (id: number, data: Partial<Scene>) =>
       request<Scene>(`/scenes/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
-    updateTiming: (id: number, data: { duration: number; video_model?: string; resolution?: string; audio_sync_enabled?: boolean }) =>
+    updateTiming: (id: number, data: { duration: number; video_model?: string; resolution?: string; audio_sync_enabled?: boolean; image_model?: string; image_model_override?: boolean }) =>
       request<{ scenes: Scene[]; shifted_scenes: number }>(`/scenes/${id}/timing`, { method: "POST", body: JSON.stringify(data) }),
     delete: (id: number) => request<void>(`/scenes/${id}`, { method: "DELETE" }),
     deleteAll: (projectId: number) =>

@@ -1,6 +1,6 @@
 """Generation orchestrator: image → video per scene.
 
-Two video paths, picked per scene:
+Three video providers, picked per scene:
 
 1) OpenRouter image-to-video (default) — most scenes. Sends a first_frame
    (the scene's reference still or, when chained, the prev scene's
@@ -11,6 +11,10 @@ Two video paths, picked per scene:
    and Wan 3 R2V use the song slice + character references with no exact first frame;
    Wan 2.7 I2V and LTX 2.5 Fast A2V use the song slice + scene/chained
    first frame. LTX always requires audio input.
+
+3) Direct HeyGen Video 1: exact first-frame animation, character references,
+   or the scene song plus named character portraits and a composition still.
+   Saved idempotent requests recover uncertain submissions without a new charge.
 
 Other lipsync paths (post-process via OmniHuman / LatentSync / etc) were
 explored and removed; the song's audio is otherwise muxed verbatim at the
@@ -27,10 +31,10 @@ import uuid
 from datetime import datetime
 from functools import lru_cache
 import httpx
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_, and_
 from app.config import settings, VIDEO_MODELS, IMAGE_MODELS, video_durations, video_uses_audio_input
 from app.models import Scene, SceneAsset, GenerationJob, Project, Character, Song
-from app.services import openrouter, fal_client, pricing
+from app.services import openrouter, fal_client, heygen, pricing
 from app.services.media_files import remove_storage_file, validate_media
 from app.services.versioning import make_active
 from app.services.scene_timing import active_video_timing_matches
@@ -378,6 +382,7 @@ async def _run_pipeline(
         db.commit()
         resume = (
             _resume_fal_video_job if resumable.provider == "fal"
+            else _resume_heygen_video_job if resumable.provider == "heygen"
             else _resume_openrouter_video_job
         )
         await resume(scene, db, resumable, engine)
@@ -397,7 +402,9 @@ async def _run_pipeline(
 
     # Decide which video route to take.
     use_audio_sync = video_uses_audio_input(model_cfg, scene.audio_sync_enabled)
-    if use_audio_sync and not settings.fal_api_key:
+    if model_cfg.get("provider") == "heygen" and not settings.heygen_api_key.strip():
+        raise RuntimeError("HEYGEN_API_KEY is missing. No image or video generation was submitted.")
+    if use_audio_sync and model_cfg.get("provider") != "heygen" and not settings.fal_api_key:
         raise RuntimeError(
             "Audio-sync requires FAL_API_KEY in .env. Add the key or turn "
             "off audio-sync on this scene. No image or video generation was submitted."
@@ -435,7 +442,9 @@ async def _run_pipeline(
         if _check_cancelled(engine, scene.id):
             raise asyncio.CancelledError()
 
-    if use_audio_sync:
+    if model_cfg.get("provider") == "heygen":
+        await _generate_video_heygen(scene, db, model_cfg, engine=engine)
+    elif use_audio_sync:
         if model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
             await _generate_video_fal_frame_audio(scene, db, model_cfg, engine=engine)
         elif model_cfg.get("audio_input_mode") == "wan_r2v":
@@ -1698,6 +1707,184 @@ def _exact_video_duration(scene: Scene, model_cfg: dict) -> int:
     return duration
 
 
+def _heygen_inputs(scene: Scene, db: Session, *, allow_missing_still: bool = False) -> tuple[str, list[str], str]:
+    """Separate exact-frame inputs from references; portraits anchor identity."""
+    cfg = VIDEO_MODELS[scene.video_model]
+    audio = video_uses_audio_input(cfg, scene.audio_sync_enabled)
+    reference = audio or scene.video_reference_mode == "character"
+    mode = "reference_to_video" if reference else "image_to_video"
+    raw_prompt = scene.video_prompt or scene.description or "Cinematic music video shot"
+    prompt = _append_style(raw_prompt, db, scene.project_id)
+    portraits = _find_character_references(scene, db, raw_prompt) if reference else []
+    frame = scene.reference_image_path
+    if scene.chain_from_prev:
+        if reference and not audio:
+            raise RuntimeError("Character-reference mode and scene chaining are mutually exclusive.")
+        previous = db.exec(select(Scene).where(
+            Scene.project_id == scene.project_id, Scene.order == scene.order - 1,
+        )).first()
+        if not previous or not active_video_timing_matches(db, previous):
+            raise RuntimeError("The previous scene needs a video matching its current song timing.")
+        frame = previous.extracted_last_frame_path
+        if not frame or not os.path.isfile(frame):
+            raise RuntimeError("Generate the previous scene's video before using its final frame.")
+    paths = list(dict.fromkeys(portraits))
+    if not reference or audio:
+        if frame and os.path.isfile(frame):
+            if frame not in paths:
+                paths.append(frame)
+        elif not allow_missing_still and not paths:
+            raise RuntimeError("HeyGen needs a scene image or a named character with an active portrait.")
+    if reference and not paths and not allow_missing_still:
+        raise RuntimeError("HeyGen reference mode needs a named character portrait or scene image.")
+    pending_frame = audio and allow_missing_still and not (frame and os.path.isfile(frame))
+    if len(paths) + int(pending_frame) > 9:
+        raise RuntimeError("HeyGen accepts at most nine reference images. Reduce the named cast before generating.")
+    characters = db.exec(select(Character).where(Character.project_id == scene.project_id)).all()
+    labels = []
+    if reference:
+        for index, path in enumerate(paths, 1):
+            names = [c.name for c in characters if c.reference_image_path == path and path in portraits]
+            if names:
+                labels.append(f"<Picture {index}> is the authoritative portrait of {', '.join(names)}. Preserve this character's face, hair and identity.")
+            else:
+                labels.append(f"<Picture {index}> guides the setting, lighting and composition. Character identity must follow the separately supplied portraits.")
+        prompt += "\n\n[REFERENCE IMAGES]\n" + "\n".join(labels)
+    if audio:
+        prompt += (
+            "\n\n[SONG REFERENCE]\n<Audio 1> is the exact song excerpt for this scene. "
+            "Synchronize the described performance and mouth movements to its recorded sung vocal, "
+            "including its language, rhythm, sustained notes and breaths. During instrumental pauses, "
+            "do not invent speech or singing. Do not replace, translate, paraphrase or change the song's timing."
+        )
+    if len(prompt) > 16000:
+        raise RuntimeError("HeyGen accepts at most 16,000 prompt characters, including style and reference instructions.")
+    for path in paths:
+        if os.path.getsize(path) > 16 * 1024 * 1024:
+            raise RuntimeError("HeyGen reference images must be at most 16 MB.")
+    return mode, paths, prompt
+
+
+async def _generate_video_heygen(scene: Scene, db: Session, model_cfg: dict, engine=None) -> None:
+    duration = int(round(scene.audio_end - scene.audio_start))
+    if duration not in model_cfg["durations"]:
+        raise RuntimeError("HeyGen supports whole-second scene lengths from 5 to 15 seconds.")
+    if scene.resolution not in model_cfg["resolutions"]:
+        raise RuntimeError("Choose 480p or 768p before generating with HeyGen.")
+    project = db.get(Project, scene.project_id)
+    aspect = project.aspect_ratio if project else "16:9"
+    if aspect not in model_cfg["aspects"]:
+        raise RuntimeError(f"HeyGen does not support project aspect {aspect}.")
+    mode, paths, prompt = _heygen_inputs(scene, db)
+    audio = video_uses_audio_input(model_cfg, scene.audio_sync_enabled)
+    audio_path = await _extract_audio_segment(scene, db, max_duration=duration, lossless=True) if audio else None
+    cost, detail = pricing.video_cost_heygen(duration, scene.resolution, reference=mode == "reference_to_video")
+    snapshot = {
+        "route": "heygen-reference-audio" if audio else "heygen-references" if mode == "reference_to_video" else "heygen-frame",
+        "model_key": scene.video_model, "model_id": model_cfg["model_id"],
+        "duration": duration, "resolution": scene.resolution, "aspect_ratio": aspect,
+        "reference_mode": "song" if audio else scene.video_reference_mode,
+        "audio_synced": audio, "audio_start": scene.audio_start, "audio_end": scene.audio_end,
+        "chained_from": scene.order - 1 if scene.chain_from_prev else None,
+        "char_refs": len(_find_character_references(scene, db, scene.video_prompt or scene.description or "")) if mode == "reference_to_video" else 0,
+        "idempotency_key": str(uuid.uuid4()),
+    }
+    scene.status = "generating_video"
+    db.add(scene)
+    job = _create_job(db, scene, "video", "heygen", cost, detail, request_snapshot=snapshot)
+    try:
+        refs = []
+        for index, path in enumerate(paths):
+            if engine and _check_cancelled(engine, scene.id):
+                raise asyncio.CancelledError()
+            asset_id = await heygen.upload_file(path, snapshot["idempotency_key"] + f":image:{index}")
+            refs.append({"type": "asset_id", "asset_id": asset_id})
+        payload = {
+            "model": model_cfg["model_id"], "mode": mode, "prompt": prompt,
+            "prompt_enhancement": "disabled", "duration": duration,
+            "resolution": scene.resolution, "aspect_ratio": aspect,
+        }
+        if mode == "image_to_video":
+            payload["image"] = refs[0]
+        else:
+            payload["reference_images"] = refs
+        if audio_path:
+            asset_id = await heygen.upload_file(audio_path, snapshot["idempotency_key"] + ":audio")
+            payload["reference_audio"] = [{"type": "asset_id", "asset_id": asset_id}]
+        if engine and _check_cancelled(engine, scene.id):
+            raise asyncio.CancelledError()
+        # Persist exactly the payload we'll submit. A connection lost after
+        # acceptance can then be recovered with the same idempotency key.
+        snapshot["payload"] = payload
+        job.request_json = json.dumps(snapshot, ensure_ascii=False)
+        job.status = "running"
+        db.add(job)
+        db.commit()
+    except asyncio.CancelledError:
+        job.status = "cancelled"
+        job.error = "Cancelled before video submission."
+        db.add(job); db.commit()
+        raise
+    except Exception as exc:
+        job.status = "failed"
+        job.error = str(exc)
+        db.add(job); db.commit()
+        raise
+    await _resume_heygen_video_job(scene, db, job, engine)
+
+
+async def _resume_heygen_video_job(scene: Scene, db: Session, job: GenerationJob, engine=None) -> None:
+    snapshot = _job_snapshot(job)
+    dest = None
+    try:
+        if not job.external_id:
+            payload = snapshot.get("payload")
+            idem = snapshot.get("idempotency_key")
+            if not payload or not idem:
+                raise RuntimeError("The saved HeyGen submission is missing its payload or idempotency key.")
+            if (datetime.utcnow() - job.created_at).total_seconds() >= 24 * 3600:
+                raise heygen.RemoteJobPendingError(
+                    "HeyGen's 24-hour idempotency window expired before a video ID was saved. "
+                    "Reconcile this request with HeyGen before another paid submission."
+                )
+            if engine and _check_cancelled(engine, scene.id):
+                raise asyncio.CancelledError()
+            job.external_id = await heygen.submit_video(payload, idem)
+            db.add(job); db.commit()
+        is_cancelled = (lambda: _check_cancelled(engine, scene.id)) if engine else None
+
+        async def fetch_url():
+            return await heygen.poll_video_job(job.external_id, is_cancelled=is_cancelled)
+
+        dest = _storage(scene.project_id, "videos", f"scene_{scene.id}_{uuid.uuid4().hex}.mp4")
+        video_url = await _retrieve_video_result(db, job, dest, fetch_url, heygen.download_file)
+        await _prepare_generated_video(scene, dest)
+        _save_asset(
+            db, scene, "video", dest, model_used=snapshot.get("model_key", "heygen-video-1"),
+            cost_usd=job.cost_usd, cost_detail=job.cost_detail,
+            metadata={key: snapshot.get(key) for key in (
+                "duration", "resolution", "reference_mode", "audio_synced", "char_refs",
+                "chained_from", "audio_start", "audio_end",
+            )} | {"provider": "heygen", "aspect": snapshot.get("aspect_ratio")},
+        )
+        job.status = "completed"
+        job.result_url = video_url
+        job.result_path = dest
+        job.error = None
+    except asyncio.CancelledError:
+        job.status = "running"
+        job.error = "Local polling stopped; resume this existing HeyGen render without another render charge."
+        raise
+    except Exception as exc:
+        if dest and job.result_path != dest:
+            remove_storage_file(dest)
+        _record_video_failure(job, exc)
+        raise
+    finally:
+        job.completed_at = datetime.utcnow() if job.status in ("completed", "failed", "cancelled") else None
+        db.add(job); db.add(scene); db.commit()
+
+
 def _append_style(prompt: str, db: Session, project_id: int) -> str:
     """Append the project's style/mood as a guaranteed suffix on every render
     prompt so the look stays consistent across images and videos regardless
@@ -1745,6 +1932,8 @@ def scene_generation_preflight(
             errors.append("FAL_API_KEY is missing; the saved fal job cannot be retrieved.")
         if provider == "openrouter" and not settings.openrouter_api_key:
             errors.append("OPENROUTER_API_KEY is missing; the saved OpenRouter job cannot be retrieved.")
+        if provider == "heygen" and not settings.heygen_api_key.strip():
+            errors.append("HEYGEN_API_KEY is missing; the saved HeyGen job cannot be retrieved.")
         if provider == "fal" and not resumable.result_url and not isinstance(snapshot.get("submission"), dict):
             errors.append("The saved fal request is missing its queue URLs; restore the saved request before resuming.")
         return {
@@ -1757,7 +1946,7 @@ def scene_generation_preflight(
                 "Resume retrieves that render with its saved settings and no new render charge."
             ],
             "provider": provider,
-            "route": snapshot.get("route", "openrouter-video" if provider == "openrouter" else "fal-video"),
+            "route": snapshot.get("route", f"{provider}-video"),
             "will_generate_image": False,
             "estimated_image_cost": 0.0,
             "estimated_video_cost": 0.0,
@@ -1829,9 +2018,9 @@ def scene_generation_preflight(
                     "the scene length."
                 )
             if resolution != scene.resolution:
-                if audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v"):
+                if model_cfg.get("provider") == "heygen" or (audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v")):
                     errors.append(
-                        f"{model_cfg['name']} song sync does not support {scene.resolution}. "
+                        f"{model_cfg['name']} does not support {scene.resolution} in this mode. "
                         f"Choose {', '.join(supported_res)} before generating."
                     )
                 else:
@@ -1842,7 +2031,7 @@ def scene_generation_preflight(
             project = db.get(Project, scene.project_id)
             aspect = project.aspect_ratio if project else "16:9"
             if aspect not in (model_cfg.get("aspects") or [aspect]):
-                if audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v"):
+                if model_cfg.get("provider") == "heygen" or (audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v")):
                     errors.append(
                         f"{model_cfg['name']} song sync does not support project aspect {aspect}. "
                         f"Supported aspects: {', '.join(model_cfg.get('aspects', []))}."
@@ -1859,7 +2048,24 @@ def scene_generation_preflight(
                     "accept reference audio; the OpenRouter video-only route will be used."
                 )
 
-            if audio_sync:
+            if model_cfg.get("provider") == "heygen":
+                provider = "heygen"
+                route = "heygen-reference-audio" if audio_sync else "heygen-references" if character_mode else "heygen-frame"
+                if not settings.heygen_api_key.strip():
+                    errors.append("HEYGEN_API_KEY is missing; HeyGen video generation cannot be submitted.")
+                video_cost_estimate, _ = pricing.video_cost_heygen(
+                    duration, resolution, reference=audio_sync or character_mode,
+                )
+                try:
+                    _heygen_inputs(scene, db, allow_missing_still=image_will_generate)
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+                if audio_sync:
+                    song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
+                    if not song or not song.file_path or not os.path.isfile(song.file_path):
+                        errors.append("The project song file is missing; reference audio cannot be sliced.")
+                    warnings.append("HeyGen receives the song and named cast portraits as references. Exact first-frame continuity and precise singing/lip sync are not guaranteed.")
+            elif audio_sync:
                 provider = "fal"
                 if model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
                     route = "ltx-a2v" if model_cfg.get("audio_input_mode") == "ltx_a2v" else "wan-i2v-audio"
@@ -2038,9 +2244,11 @@ def _find_resumable_video_job(
         .where(
             GenerationJob.scene_id == scene.id,
             GenerationJob.job_type == "video",
-            GenerationJob.provider.in_([provider] if provider else ["openrouter", "fal"]),
+            GenerationJob.provider.in_([provider] if provider else ["openrouter", "fal", "heygen"]),
             GenerationJob.status == "running",
-            GenerationJob.external_id.isnot(None),
+            or_(GenerationJob.external_id.isnot(None), and_(
+                GenerationJob.provider == "heygen", GenerationJob.request_json.isnot(None),
+            )),
         )
         .order_by(GenerationJob.id.desc())
     ).all()
@@ -2060,7 +2268,9 @@ def _record_video_failure(job: GenerationJob, error: Exception) -> None:
     remote render failed. Keep its ID and result URL available for recovery.
     """
     job.status = (
-        "running" if job.external_id and not isinstance(error, RemoteJobFailedError)
+        "running" if (job.external_id or (
+            job.provider == "heygen" and job.status == "running" and _job_snapshot(job).get("payload")
+        )) and not isinstance(error, RemoteJobFailedError)
         else "failed"
     )
     job.error = str(error)

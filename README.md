@@ -65,6 +65,7 @@ Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`.
 |---|---|
 | `OPENROUTER_API_KEY` | LLM planning, image generation, and OpenRouter video routes |
 | `FAL_API_KEY` | fal video/audio-reference routes and word-level transcription |
+| `HEYGEN_API_KEY` | Direct HeyGen Video 1 generation, including image and song references |
 | `SUNO_API_KEY` | Song generation |
 | `STORAGE_DIR` | Optional generated-media location |
 | `PUBLIC_BASE_URL` | Optional backend URL used in asset links |
@@ -74,6 +75,22 @@ Model defaults and the model capability inventory live in
 the inventory as a collapsed model cheat sheet, including provider, price,
 frame/character/audio reference support, mutual exclusions, and face
 guardrail notes.
+
+The Projects screen shows whether OpenRouter, HeyGen and fal keys are present
+without exposing them or checking account validity. Restart the backend after
+changing `backend/.env` to refresh its configuration.
+
+Select **HeyGen Video 1** in a scene's video settings. It accepts 5–15 second
+clips at **480p** or **768p**. With **Audio reference → Scene song · HeyGen**, the
+app uploads the exact song excerpt, named characters' active portraits first,
+and the scene image as a composition reference. Without song input, frame mode
+animates the scene/chained first frame; character mode uses saved portraits.
+Singing and precise lip sync remain experimental. Assembly uses the original song.
+Preflight shows the selected mode's price; estimates include the 50% launch
+promotion through October 31, 2026 and switch to standard rates on November 1.
+Interrupted paid jobs can be resumed using their saved provider ID or the same
+idempotent request, within HeyGen's 24-hour idempotency window. An uncertain
+submission without an ID is blocked after that window to avoid a second charge.
 
 See the [September model review](docs/MODEL_CATALOG.md) for verified model
 additions and route limitations, and the [reliability review](docs/REFACTOR_REVIEW.md)

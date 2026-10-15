@@ -94,7 +94,7 @@ def test_five_second_cost_uses_current_sku(model, resolution, expected):
 def test_audio_sync_is_only_advertised_for_connected_routes():
     for config in VIDEO_MODELS.values():
         if config.get("supports_audio_input"):
-            assert config.get("fal_audio_model_id") or config.get("fal_r2v_model_id")
+            assert config.get("provider") == "heygen" or config.get("fal_audio_model_id") or config.get("fal_r2v_model_id")
             assert config["audio_reference_support"] == "app"
             assert config["audio_pricing"]
         elif config.get("audio_reference_support") == "provider":

@@ -5,7 +5,7 @@ import { AlertCircle, Image as ImageIcon, Link2, Users } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Scene, Character } from "@/lib/types";
 import { textMentionsCharacter } from "./shared";
-import { audioUsesFirstFrame, usesSongAudio } from "@/lib/videoModels";
+import { audioUsesFirstFrame, usesSongAudio, videoProvider, videoProviderLabel } from "@/lib/videoModels";
 
 export default function CharacterRefsBadge({ scene, onModeChange, disabled }: {
   scene: Scene;
@@ -39,6 +39,7 @@ export default function CharacterRefsBadge({ scene, onModeChange, disabled }: {
 
   const passedCount = allChars.filter(willBePassed).length;
   const modelName = modelCfg?.name || scene.video_model;
+  const providerName = videoProviderLabel(videoProvider(modelCfg, audioSyncActive));
 
   return (
     <div className="px-3 pb-2 -mt-1 flex items-center flex-wrap gap-1.5">
@@ -88,8 +89,8 @@ export default function CharacterRefsBadge({ scene, onModeChange, disabled }: {
         >
           {audioSyncActive
             ? audioUsesFrame
-              ? "Next video: fal · song + first frame"
-              : "Next video: fal · song + scene/cast refs"
+              ? `Next video: ${providerName} · song + first frame`
+              : `Next video: ${providerName} · song + scene/cast refs`
             : characterOnlyActive
               ? "Next video: character refs only · no first frame"
               : "Next video: exact first frame · no character refs"}

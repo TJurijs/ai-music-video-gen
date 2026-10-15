@@ -11,6 +11,12 @@ const models = { video: { test: { name: "Test", durations: [5], supports_referen
 const project = (scenes: Scene[]): Project => ({ id: 1, name: "Test", aspect_ratio: "16:9", created_at: "", updated_at: "", scenes });
 
 describe("generation work selection", () => {
+  it("offers recovery for a HeyGen submission whose response was lost", () => {
+    const p = project([scene(1, { video_model: "removed", status: "error" })]);
+    const jobs = [{ id: 1, scene_id: 1, provider: "heygen", job_type: "video", status: "running", request_json: '{"payload":{},"idempotency_key":"saved"}' }] as GenerationJob[];
+    expect(generationView(p, models, jobs).videos.map(s => s.id)).toEqual([1]);
+  });
+
   it("excludes queued work and successful videos from bulk actions", () => {
     const view = generationView(project([
       scene(1, { generation_run_id: "claimed" }),

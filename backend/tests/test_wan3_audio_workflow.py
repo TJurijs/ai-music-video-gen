@@ -3,15 +3,16 @@
 import asyncio
 import json
 import subprocess
-from pathlib import Path
 
 import pytest
 from sqlmodel import Session, select
 
-from app.config import VIDEO_MODELS
 from app.models import Character, GenerationJob, Project, SceneAsset
 from app.services import fal_client, generation_service as generation
-from test_audio_video_workflows import fal_transport, make_scene
+import test_audio_video_workflows as audio_workflows
+from test_audio_video_workflows import make_scene
+
+fal_transport = audio_workflows.fal_transport
 
 
 @pytest.fixture(autouse=True)

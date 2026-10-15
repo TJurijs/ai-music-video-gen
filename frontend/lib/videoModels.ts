@@ -17,8 +17,10 @@ export function videoAspects(model: VideoModel, audioSync = false): string[] {
   return usesSongAudio(model, audioSync) ? model.audio_aspects || model.aspects : model.aspects;
 }
 
-export function videoRate(model: VideoModel, resolution: string, audioSync = false): number | undefined {
-  return usesSongAudio(model, audioSync) ? model.audio_pricing?.[resolution] : model.pricing[resolution]?.without_audio;
+export function videoRate(model: VideoModel, resolution: string, audioSync = false, characterMode = false): number | undefined {
+  return usesSongAudio(model, audioSync) ? model.audio_pricing?.[resolution]
+    : characterMode && model.reference_pricing ? model.reference_pricing[resolution]
+    : model.pricing[resolution]?.without_audio;
 }
 
 export function audioUsesFirstFrame(model: VideoModel | undefined): boolean {
@@ -26,19 +28,20 @@ export function audioUsesFirstFrame(model: VideoModel | undefined): boolean {
 }
 
 /** The provider receiving the next generation, including mandatory audio routes. */
-export function videoProvider(model: VideoModel | undefined, audioSync = false): "fal" | "openrouter" {
+export function videoProvider(model: VideoModel | undefined, audioSync = false): "fal" | "openrouter" | "heygen" {
+  if (model?.provider === "heygen") return "heygen";
   return usesSongAudio(model, audioSync) ? "fal" : model?.provider || "openrouter";
 }
 
-export function videoProviderLabel(provider: "fal" | "openrouter"): string {
-  return provider === "fal" ? "fal" : "OpenRouter";
+export function videoProviderLabel(provider: "fal" | "openrouter" | "heygen"): string {
+  return provider === "heygen" ? "HeyGen" : provider === "fal" ? "fal" : "OpenRouter";
 }
 
 /** Every connected route, even when the comparison is showing only one price. */
 export function videoProviderRoutes(model: VideoModel) {
   return [
     ...(!model.requires_audio_input ? [{ provider: model.provider || "openrouter", label: `${videoProviderLabel(model.provider || "openrouter")} · standard` }] : []),
-    ...(model.supports_audio_input ? [{ provider: "fal", label: "fal · audio reference" }] : []),
+    ...(model.supports_audio_input ? [{ provider: videoProvider(model, true), label: `${videoProviderLabel(videoProvider(model, true))} · audio reference` }] : []),
   ];
 }
 

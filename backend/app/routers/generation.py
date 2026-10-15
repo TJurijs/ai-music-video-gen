@@ -147,7 +147,7 @@ async def cancel_scene_generation(scene_id: int, db: Session = Depends(get_sessi
     return {
         "message": (
             "Cancel requested. fal jobs will be cancelled upstream; "
-            "OpenRouter polling will stop and keep the saved job resumable."
+            "OpenRouter and HeyGen polling will stop and keep the saved job resumable."
         ),
         "scene_id": scene_id,
     }

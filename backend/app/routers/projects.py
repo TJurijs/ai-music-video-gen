@@ -47,6 +47,7 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
+    default_image_model: Optional[str] = None
     name: Optional[str] = None
     description: Optional[str] = None
     style: Optional[str] = None
@@ -83,7 +84,7 @@ def list_projects(db: Session = Depends(get_session)):
 
 @router.post("", status_code=201)
 def create_project(data: ProjectCreate, db: Session = Depends(get_session)):
-    project = Project(**data.model_dump())
+    project = Project(**data.model_dump(), default_image_model=settings.default_image_model)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -149,6 +150,16 @@ def update_project(project_id: int, data: ProjectUpdate, db: Session = Depends(g
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
+    if data.default_image_model is not None:
+        from app.services.image_models import validate_image_model
+        from app.routers.scenes import _ensure_scene_idle
+        validate_image_model(data.default_image_model)
+        inherited = db.exec(select(Scene).where(Scene.project_id == project_id, Scene.image_model_override == False)).all()  # noqa: E712
+        for scene in inherited:
+            _ensure_scene_idle(scene, db)
+        for scene in inherited:
+            scene.image_model = data.default_image_model
+            db.add(scene)
     for k, v in data.model_dump(exclude_none=True).items():
         setattr(project, k, v)
     project.updated_at = datetime.utcnow()

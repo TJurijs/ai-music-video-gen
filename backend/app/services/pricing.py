@@ -5,7 +5,7 @@ for other operations. These are *estimates* applied at job-creation time —
 actual provider invoices may vary slightly.
 """
 
-from app.config import VIDEO_MODELS, IMAGE_MODELS
+from app.config import VIDEO_MODELS, IMAGE_MODELS, heygen_prices
 
 
 # Flat-rate operations
@@ -28,6 +28,8 @@ def video_cost(
     with_audio: bool = False,
 ) -> tuple[float, str]:
     cfg = VIDEO_MODELS.get(model_key, {})
+    if cfg.get("provider") == "heygen":
+        return video_cost_heygen(duration_seconds, resolution, reference=with_audio)
     if cfg.get("requires_audio_input"):
         return video_cost_fal_frame_audio(model_key, duration_seconds, resolution)
     pricing = cfg.get("pricing") or {}
@@ -38,6 +40,14 @@ def video_cost(
     name = cfg.get("name", model_key)
     suffix = " +audio" if with_audio else ""
     return total, f"{name} · {duration_seconds}s × ${rate}/s @ {resolution}{suffix} (estimate)"
+
+
+def video_cost_heygen(duration_seconds: int, resolution: str, *, reference: bool) -> tuple[float, str]:
+    prices = heygen_prices()
+    rate = prices["reference_pricing"][resolution] if reference else prices["pricing"][resolution]["without_audio"]
+    total = round(rate * duration_seconds, 4)
+    mode = "references" if reference else "first frame"
+    return total, f"HeyGen Video 1 ({mode}) · {duration_seconds}s × ${rate}/s @ {resolution} (estimate)"
 
 
 def video_cost_fal_seedance_r2v(

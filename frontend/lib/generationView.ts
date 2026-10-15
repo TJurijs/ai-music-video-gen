@@ -9,8 +9,9 @@ export function isSceneBusy(scene: Scene): boolean {
 }
 
 export function hasResumableVideoJob(jobs: GenerationJob[]): boolean {
-  return jobs.some((job) => job.job_type === "video" && !!job.external_id
-    && job.status === "running" && ["fal", "openrouter"].includes(job.provider));
+  return jobs.some((job) => job.job_type === "video"
+    && (!!job.external_id || (job.provider === "heygen" && !!job.request_json))
+    && job.status === "running" && ["fal", "openrouter", "heygen"].includes(job.provider));
 }
 
 /** Client hints only; the server preflight remains authoritative before every submission. */

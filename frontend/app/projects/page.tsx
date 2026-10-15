@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project } from "@/lib/types";
 import ModelsButton from "@/components/studio/ModelsButton";
+import ProviderKeyStatus from "@/components/ProviderKeyStatus";
 
 export default function ProjectsPage() {
   const router = useRouter();
@@ -61,6 +62,7 @@ export default function ProjectsPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-8 py-8 sm:py-10">
+        <ProviderKeyStatus />
         <h1 className="text-2xl font-bold mb-6">Projects</h1>
 
         {projectsError && <div role="alert" className="mb-5 rounded-xl border border-amber-800/40 bg-amber-900/10 p-4 text-sm text-amber-200"><p className="font-medium">Cannot refresh projects right now</p><p className="mt-1 text-xs text-amber-200/70">{(projectsError as Error).message}</p><button onClick={() => refetch()} disabled={isFetching} className="mt-3 rounded-lg border border-amber-500/30 px-3 py-1.5 text-xs hover:bg-amber-500/10 disabled:opacity-50">{isFetching ? "Reconnecting…" : "Try again"}</button></div>}

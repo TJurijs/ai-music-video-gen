@@ -41,6 +41,11 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
     mutationFn: ({ phase, sceneIds, force }: BulkRequest) => api.generation.generateBatch(project.id, sceneIds, !!force, phase),
     onSettled: refresh,
   });
+  const setDefaultImage = useMutation({
+    mutationFn: (key: string) => api.projects.update(project.id, { default_image_model: key }),
+    onSuccess: refresh,
+    onError: (cause: Error) => setError(cause.message),
+  });
 
   const runBulk = async (request: BulkRequest) => {
     if (submissionLock.current || dirtySceneIds.size || !request.sceneIds.length) return;
@@ -87,7 +92,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
 
   const done = view.complete.length;
   const running = view.running.length;
-  const busy = checking || generateBatch.isPending || !models;
+  const busy = checking || generateBatch.isPending || setDefaultImage.isPending || !models;
   const bulkBusy = busy || dirtySceneIds.size > 0;
   const filtered = filter === "all" ? view.scenes : view[filter];
   const shownScenes = filtered.filter((scene) => `${scene.order} ${scene.description || ""} ${scene.lyrics_segment || ""}`.toLowerCase().includes(search.toLowerCase()));
@@ -124,6 +129,12 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
         <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.04] p-3 space-y-2">
           <h4 className="text-xs font-medium text-blue-200">1 · Create the look</h4>
           <p className="text-xs text-zinc-400">Generate missing stills and review the first frames below.</p>
+          <label className="block text-xs text-zinc-400">Default image model
+            <select aria-label="Default image model" value={project.default_image_model || scenes[0]?.image_model || ""} disabled={bulkBusy || running > 0 || setDefaultImage.isPending} onChange={event => setDefaultImage.mutate(event.target.value)} className="mt-1 w-full rounded-md border border-white/10 bg-surface-3 px-2 py-2 text-xs text-white disabled:opacity-50">
+              {Object.entries(models?.image || {}).map(([key, item]) => <option key={key} value={key} disabled={item.available === false}>{item.name}{item.available === false ? " · unavailable" : ""}</option>)}
+            </select>
+          </label>
+          <p className="text-[11px] text-zinc-500">Used by new scenes and scenes following the default. Override it in each scene’s Image model settings. Existing stills stay in history.</p>
           <button onClick={() => runBulk({ phase: "image", sceneIds: view.stills.map((scene) => scene.id), title: "Generate missing stills", confirmLabel: "Generate stills" })} disabled={bulkBusy || !view.stills.length} className="w-full flex items-center justify-center gap-2 bg-blue-500/15 hover:bg-blue-500/30 border border-blue-500/30 text-blue-300 disabled:opacity-50 text-sm font-medium py-2.5 rounded-lg transition-colors">
             <ImageIcon className="h-4 w-4" />{view.stills.length ? `Generate ${view.stills.length} still${view.stills.length === 1 ? "" : "s"}` : "No missing stills"}
           </button>

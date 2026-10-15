@@ -39,6 +39,27 @@ const scene = (changes: Partial<Scene> = {}): Scene => ({
 });
 
 describe("route-aware video model settings", () => {
+  it("keeps HeyGen on its direct provider and prices portrait/song references separately", () => {
+    const heygen: VideoModel = {
+      ...wan, name: "HeyGen Video 1", provider: "heygen", model_id: "heygen-video-1",
+      audio_input_mode: "heygen_r2v", durations: Array.from({ length: 11 }, (_, i) => i + 5),
+      audio_durations: undefined, resolutions: ["480p", "768p"], audio_resolutions: ["480p", "768p"],
+      pricing: { "480p": { with_audio: 0.01, without_audio: 0.01 }, "768p": { with_audio: 0.015, without_audio: 0.015 } },
+      audio_pricing: { "480p": 0.02, "768p": 0.03 }, reference_pricing: { "480p": 0.02, "768p": 0.03 },
+    };
+    expect(videoProvider(heygen, false)).toBe("heygen");
+    expect(videoProvider(heygen, true)).toBe("heygen");
+    expect(audioUsesFirstFrame(heygen)).toBe(false);
+    expect(videoResolutions(heygen, true)).toEqual(["480p", "768p"]);
+    expect(videoDurations(heygen, true)).toEqual(heygen.durations);
+    expect(videoRate(heygen, "768p", true)! * 7).toBeCloseTo(0.21);
+    expect(videoRate(heygen, "768p", false, true)! * 7).toBeCloseTo(0.21);
+    expect(videoRate(heygen, "480p", false)! * 7).toBeCloseTo(0.07);
+    expect(videoProviderRoutes(heygen).every(route => route.provider === "heygen")).toBe(true);
+    expect(videoSettingsForScene(heygen, scene({ resolution: "720p", audio_sync_enabled: true })))
+      .toEqual({ audio_sync_enabled: true, resolution: "480p" });
+  });
+
   it("selects Wan's audio route to preserve a 15-second scene", () => {
     expect(videoDurations(wan, false)).not.toContain(15);
     expect(videoDurations(wan, true)).toContain(15);

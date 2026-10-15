@@ -27,12 +27,12 @@ export default function DescriptionWithPromptTooltip({
   // are dropped at the OpenRouter passthrough layer. Drives the
   // "Sent to ..." summary so we don't lie about what reaches the model.
   videoModelUsesRefs?: boolean;
-  // Whether the model receives this scene's song as an input on fal.
+  // Whether the model receives this scene's song as an input.
   audioSyncActive?: boolean;
   // Wan 2.7/LTX use a first frame; Seedance/Wan 3 use image references.
   audioUsesFrame?: boolean;
   audioInputMode?: VideoModel["audio_input_mode"];
-  videoProvider?: "fal" | "openrouter";
+  videoProvider?: "fal" | "openrouter" | "heygen";
 }) {
   // Portal-rendered tooltip — necessary because the parent scene card uses
   // overflow-hidden (for rounded corners on the inner divider), which clips
@@ -167,18 +167,18 @@ export default function DescriptionWithPromptTooltip({
           <div className={`mb-3 text-[10px] ${audioSyncActive ? "text-fuchsia-200" : "text-zinc-400"} ${audioSyncActive ? "bg-fuchsia-500/10 border-fuchsia-500/30" : "bg-zinc-500/10 border-zinc-500/30"} border rounded px-2 py-1.5`}>
             <div className="font-semibold mb-1" style={{ color: audioSyncActive ? "rgb(244 114 182)" : "rgb(212 212 216)" }}>
               {audioSyncActive
-                ? `Sent to fal · ${videoModelLabel || "video model"} (${audioUsesFrame ? "audio + first frame" : "audio + image references"}):`
+                ? `Sent to ${videoProviderLabel(videoProvider)} · ${videoModelLabel || "video model"} (${audioUsesFrame ? "audio + first frame" : "audio + image references"}):`
                 : `Sent to ${videoProviderLabel(videoProvider)} · ${videoModelLabel || "video model"} (standard video):`}
             </div>
             <ul className="space-y-0.5 leading-snug">
-              <li>· video_prompt (verbatim, below)</li>
+              <li>· video_prompt{videoProvider === "heygen" ? audioSyncActive ? " + portrait labels and song instructions" : characterReferenceMode ? " + portrait labels" : " + project style" : " (verbatim, below)"}</li>
               {audioSyncActive ? (
                 <>
                   <li>
-                    · {audioUsesFrame ? "audio_url" : audioInputMode === "wan_r2v" ? "reference_audio_urls[0]" : "audio_urls[0]"} ={" "}
+                    · {audioInputMode === "heygen_r2v" ? "reference_audio[0]" : audioUsesFrame ? "audio_url" : audioInputMode === "wan_r2v" ? "reference_audio_urls[0]" : "audio_urls[0]"} ={" "}
                     <span className="text-fuchsia-200">
                       song slice {fmt(scene.audio_start)}–{fmt(scene.audio_end)}
-                      {!audioUsesFrame && audioInputMode !== "wan_r2v" && " (trimmed ~150ms under video duration)"}
+                      {!audioUsesFrame && audioInputMode !== "wan_r2v" && audioInputMode !== "heygen_r2v" && " (trimmed ~150ms under video duration)"}
                     </span>
                   </li>
                   {audioUsesFrame ? (
@@ -196,7 +196,7 @@ export default function DescriptionWithPromptTooltip({
                   ) : (
                     <>
                       <li>
-                        · {audioInputMode === "wan_r2v" ? "reference_image_urls" : "image_urls"} ={" "}
+                        · {audioInputMode === "heygen_r2v" ? "reference_images" : audioInputMode === "wan_r2v" ? "reference_image_urls" : "image_urls"} ={" "}
                         {(() => {
                           const frameSource = scene.chain_from_prev
                             ? "prev scene's extracted last frame"
@@ -219,7 +219,7 @@ export default function DescriptionWithPromptTooltip({
               ) : (
                 <>
                   <li>
-                    · first_frame ={" "}
+                    · {videoProvider === "heygen" ? "image" : "first_frame"} ={" "}
                     {characterReferenceMode
                       ? <span className="text-zinc-500 italic">none (character-reference mode)</span>
                       : scene.chain_from_prev
@@ -229,7 +229,7 @@ export default function DescriptionWithPromptTooltip({
                         : <span className="text-amber-300">none (no still generated yet)</span>}
                   </li>
                   <li>
-                    · input_references ={" "}
+                    · {videoProvider === "heygen" ? "reference_images" : "input_references"} ={" "}
                     {videoModelUsesRefs === false
                       ? <span className="text-zinc-500 italic">none (model doesn't use refs — skipped)</span>
                       : !characterReferenceMode
@@ -254,7 +254,7 @@ export default function DescriptionWithPromptTooltip({
                 : videoModelUsesRefs === false
                   ? `${videoModelLabel || "This model"} doesn't accept separate character references on this route; character appearance comes from the first frame.`
                   : characterReferenceMode
-                    ? "Character-reference mode: named cast portraits are the identity anchors. No exact first/last frame is sent because OpenRouter treats frame images and character references as mutually exclusive inputs."
+                    ? `Character-reference mode: named cast portraits are the identity anchors. ${videoProviderLabel(videoProvider)} receives image references without an exact first/last-frame anchor.`
                     : "Frame mode: the scene still or chained final frame is used as the exact first frame. Separate character portraits are not sent."}
             </div>
           </div>

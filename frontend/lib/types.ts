@@ -1,4 +1,5 @@
 export interface Project {
+  default_image_model?: string;
   id: number;
   name: string;
   description?: string;
@@ -143,6 +144,7 @@ export interface Scene {
   video_url?: string;
   video_model: string;
   image_model: string;
+  image_model_override?: boolean;
   resolution: string;
   align_to_beats: boolean;
   prompts_expanded: boolean;
@@ -200,7 +202,7 @@ export interface SceneGenerationPreflight {
   ready: boolean;
   errors: string[];
   warnings: string[];
-  provider?: "openrouter" | "fal" | null;
+  provider?: "openrouter" | "fal" | "heygen" | null;
   route?: string | null;
   will_generate_image: boolean;
   estimated_image_cost: number;
@@ -243,15 +245,16 @@ export interface VideoModel {
   fal_r2v_model_id?: string;
   // Wan and LTX use first-frame input plus driving audio through fal.
   fal_audio_model_id?: string;
-  provider?: "openrouter" | "fal";
+  provider?: "openrouter" | "fal" | "heygen";
   requires_audio_input?: boolean;
-  audio_input_mode?: "seedance_r2v" | "wan_r2v" | "wan_i2v" | "ltx_a2v";
+  audio_input_mode?: "seedance_r2v" | "wan_r2v" | "wan_i2v" | "ltx_a2v" | "heygen_r2v";
   audio_durations?: number[];
   audio_aspects?: string[];
   audio_resolutions?: string[];
-  // fal reference-audio route pricing in USD per output second. This is a
-  // separate SKU from the normal OpenRouter pricing matrix below.
+  // Reference-audio route pricing in USD per output second, separate from
+  // the provider's standard video pricing matrix below.
   audio_pricing?: Record<string, number>;
+  reference_pricing?: Record<string, number>;
   tier: VideoTier;
   tagline: string;
   durations: number[];

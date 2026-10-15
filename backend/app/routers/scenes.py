@@ -4,8 +4,8 @@ import os
 import traceback
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
-from sqlmodel import Session, select
+from fastapi.responses import FileResponse, RedirectResponse
+from sqlmodel import Session, select, or_, and_
 from pydantic import BaseModel, Field
 from typing import Optional
 
@@ -13,6 +13,7 @@ from app.database import engine, get_session
 from app.models import Scene, SceneAsset, ScenePromptVersion, Song, Project, Character, GenerationJob
 from app.config import settings, VIDEO_MODELS, video_durations, video_uses_audio_input
 from app.services import openrouter, pricing
+from app.services.image_models import apply_image_settings
 from app.services.media_files import (
     MAX_VIDEO_UPLOAD_BYTES,
     VIDEO_EXTENSIONS,
@@ -109,14 +110,16 @@ def _ensure_scene_idle(
                 GenerationJob.scene_id == scene.id,
                 GenerationJob.job_type == "video",
                 GenerationJob.status == "running",
-                GenerationJob.external_id.isnot(None),
+                or_(GenerationJob.external_id.isnot(None), and_(
+                    GenerationJob.provider == "heygen", GenerationJob.request_json.isnot(None),
+                )),
             )
             .order_by(GenerationJob.id.desc())
         ).first()
         if remote:
             raise HTTPException(
                 409,
-                f"Provider job {remote.external_id} is still active. Retry the "
+                f"Provider job {remote.external_id or remote.id} is still active. Retry the "
                 "scene to reconcile that job before deleting or replacing it.",
             )
 
@@ -231,6 +234,7 @@ class SceneCreate(BaseModel):
 
 
 class SceneUpdate(BaseModel):
+    image_model_override: Optional[bool] = None
     order: Optional[int] = None
     audio_start: Optional[float] = None
     audio_end: Optional[float] = None
@@ -248,6 +252,8 @@ class SceneUpdate(BaseModel):
 
 
 class SceneTimingUpdate(BaseModel):
+    image_model: Optional[str] = None
+    image_model_override: Optional[bool] = None
     duration: float = Field(gt=0, le=60, allow_inf_nan=False)
     video_model: Optional[str] = None
     resolution: Optional[str] = None
@@ -286,6 +292,10 @@ def create_scene(data: SceneCreate, db: Session = Depends(get_session)):
     if not db.get(Project, data.project_id):
         raise HTTPException(404, "Project not found")
     scene = Scene(**data.model_dump())
+    payload = {"image_model": data.image_model} if "image_model" in data.model_fields_set else {"image_model_override": False}
+    apply_image_settings(scene, payload, db)
+    for key, value in payload.items():
+        setattr(scene, key, value)
     db.add(scene)
     db.commit()
     db.refresh(scene)
@@ -350,10 +360,12 @@ def update_scene(scene_id: int, data: SceneUpdate, db: Session = Depends(get_ses
     generation_inputs = {
         "audio_start", "audio_end", "description", "video_prompt",
         "image_prompt", "video_model", "image_model", "resolution",
+        "image_model_override",
         "audio_sync_enabled", "video_reference_mode", "chain_from_prev",
     }
     if generation_inputs.intersection(payload):
         _ensure_scene_idle(scene, db)
+    apply_image_settings(scene, payload, db)
     if "video_reference_mode" in payload and payload["video_reference_mode"] not in ("frame", "character"):
         raise HTTPException(400, "video_reference_mode must be 'frame' or 'character'")
     if payload.get("video_reference_mode") == "character":
@@ -462,6 +474,7 @@ def update_scene_timing(scene_id: int, data: SceneTimingUpdate, db: Session = De
                     raise HTTPException(409, "The timeline already has a gap or overlap. Fix it before shifting scene lengths.")
                 previous_end = item.audio_end
         payload = data.model_dump(exclude_none=True, exclude={"duration"})
+        apply_image_settings(scene, payload, db)
         payload["audio_end"] = scene.audio_start + data.duration
         _validate_video_settings(scene, payload, db)
         if changed and abs(data.duration - round(data.duration)) > 0.001:
@@ -834,7 +847,7 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
                 image_prompt=sd.get("image_prompt"),
                 lyrics_segment=lyrics,
                 video_model=settings.default_video_model,
-                image_model=settings.default_image_model,
+                image_model=project.default_image_model,
                 resolution=default_res,
                 # The batch flow IS the expansion — every scene comes back
                 # with a full video_prompt + image_prompt + description, so
@@ -976,6 +989,7 @@ def chain_to_next(scene_id: int, db: Session = Depends(get_session)):
         chain_from_prev=True,
         video_model=scene.video_model,
         image_model=scene.image_model,
+        image_model_override=scene.image_model_override,
         resolution=scene.resolution,
         audio_sync_enabled=video_uses_audio_input(
             VIDEO_MODELS.get(scene.video_model, {}), scene.audio_sync_enabled,
@@ -1674,6 +1688,24 @@ def download_first_frame(scene_id: int, db: Session = Depends(get_session)):
     )
 
 
+@router.get("/{scene_id}/preview-video")
+def preview_scene_video(scene_id: int, db: Session = Depends(get_session)):
+    """Serve a cached clip with only the original song, using one media clock."""
+    try:
+        scene = db.get(Scene, scene_id)
+        if not scene:
+            raise HTTPException(404, "Scene not found")
+        from app.services.scene_preview import prepare_scene_preview
+        from app.services.urls import to_storage_url
+        path = prepare_scene_preview(scene, db)
+        return RedirectResponse(to_storage_url(path), headers={"Cache-Control": "no-store"})
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, f"Video preview failed ({type(e).__name__}: {str(e)[:300]})")
+
+
 @router.get("/{scene_id}/audio-chunk")
 async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session)):
     """Download the same audio window and encoding used by the selected route."""
@@ -1683,7 +1715,7 @@ async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session)
     from app.services.generation_service import _extract_audio_segment
     config = VIDEO_MODELS.get(scene.video_model, {})
     audio_active = video_uses_audio_input(config, scene.audio_sync_enabled)
-    lossless = audio_active and config.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v")
+    lossless = audio_active and config.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v", "heygen_r2v")
     duration = scene.audio_end - scene.audio_start
     limit = duration - 0.15 if audio_active and not lossless else duration
     try:

@@ -14,6 +14,7 @@ class Project(SQLModel, table=True):
     # original plan was anchored to. Survives refreshes / re-opens.
     story_seed: Optional[str] = None
     target_scene_duration: Optional[int] = None
+    default_image_model: str = "gemini-3.1-flash-image"
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -120,6 +121,7 @@ class Scene(SQLModel, table=True):
     video_path: Optional[str] = None
     video_model: str = Field(default="kling-v3.0-pro")
     image_model: str = Field(default="gemini-3.1-flash-image")
+    image_model_override: bool = False
     resolution: str = Field(default="720p")  # 720p / 1080p / 4K — must be supported by chosen video_model
     align_to_beats: bool = Field(default=True)
     prompts_expanded: bool = Field(default=False)  # True once a prompt has been generated (planner or wand)

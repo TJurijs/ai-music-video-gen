@@ -15,7 +15,7 @@ import FrameSlot from "./FrameSlot";
 import SplitGenerateButton from "./SplitGenerateButton";
 import SceneVideoSettings from "./SceneVideoSettings";
 import { fmt, fmtCost, textMentionsCharacter } from "./shared";
-import { audioUsesFirstFrame, usesSongAudio, videoProvider } from "@/lib/videoModels";
+import { audioUsesFirstFrame, usesSongAudio, videoProvider, videoProviderLabel } from "@/lib/videoModels";
 
 export default function SceneGenRow({
   scene, models, song, sceneCost, sceneJobs, onRefresh, generationDisabled = false, onSettingsDirtyChange,
@@ -614,7 +614,7 @@ export default function SceneGenRow({
               colorClasses="bg-blue-500/15 hover:bg-blue-500/30 text-blue-300 border-blue-500/30"
               title={audioSyncActive && !audioUsesFrame
                 ? imageAssets.length > 0
-                  ? `Generate another image variant — sent to ${videoModelCfg?.name || "the video model"} on fal alongside character portraits as a reference.`
+                  ? `Generate another image variant — sent to ${videoModelCfg?.name || "the video model"} on ${videoProviderLabel(nextVideoProvider)} alongside character portraits as a reference.`
                   : "Generate a reference still — audio-reference mode uses it for composition, not as an exact first frame."
                 : imageAssets.length > 0
                   ? "Generate another image variant — keeps prior versions"

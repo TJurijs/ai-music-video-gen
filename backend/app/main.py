@@ -68,6 +68,7 @@ def _apply_schema_migrations():
     expected = {
         # table -> { column: SQL definition fragment used for ALTER TABLE }
         "scene": {
+            "image_model_override": "BOOLEAN NOT NULL DEFAULT 0",
             "chain_from_prev": "BOOLEAN NOT NULL DEFAULT 0",
             "extracted_last_frame_path": "VARCHAR",
             # audio_sync_enabled was retired then reintroduced (Seedance R2V
@@ -81,6 +82,7 @@ def _apply_schema_migrations():
             "generation_requested_at": "TIMESTAMP",
         },
         "project": {
+            "default_image_model": "VARCHAR",
             "story_seed": "VARCHAR",
         },
         "characterasset": {
@@ -140,6 +142,8 @@ def _apply_schema_migrations():
         # and adds new columns as nullable. Backfill rows created before the
         # reference-mode feature so the API and UI always receive a real mode.
         if insp.has_table("scene"):
+            conn.execute(text("UPDATE project SET default_image_model = :model WHERE default_image_model IS NULL"), {"model": settings.default_image_model})
+            conn.execute(text("UPDATE scene SET image_model_override = CASE WHEN image_model = (SELECT default_image_model FROM project WHERE project.id = scene.project_id) THEN 0 ELSE 1 END WHERE image_model_override IS NULL"))
             conn.execute(text(
                 "UPDATE scene SET video_reference_mode = 'frame' "
                 "WHERE video_reference_mode IS NULL "
@@ -228,7 +232,7 @@ def _reset_zombie_scenes():
        reflect that.
     """
     from datetime import datetime
-    from sqlmodel import Session, select
+    from sqlmodel import Session, select, or_, and_
     from app.database import engine as _engine
     from app.models import Character, GenerationJob, Scene, Song
 
@@ -246,7 +250,9 @@ def _reset_zombie_scenes():
                     GenerationJob.scene_id == s.id,
                     GenerationJob.job_type == "video",
                     GenerationJob.status == "running",
-                    GenerationJob.external_id.isnot(None),
+                    or_(GenerationJob.external_id.isnot(None), and_(
+                        GenerationJob.provider == "heygen", GenerationJob.request_json.isnot(None),
+                    )),
                 )
                 .order_by(GenerationJob.id.desc())
             ).first()
@@ -295,12 +301,12 @@ def _reset_zombie_scenes():
         failed_jobs = 0
         for job in active_jobs:
             resumable_remote = bool(
-                job.external_id
+                (job.external_id or (job.provider == "heygen" and job.request_json))
                 and job.status == "running"
                 and (
                     (
                         job.job_type == "video"
-                        and job.provider in ("openrouter", "fal")
+                        and job.provider in ("openrouter", "fal", "heygen")
                     )
                     or (job.job_type == "music" and job.provider == "suno")
                 )
@@ -561,7 +567,7 @@ async def health():
 async def list_models():
     from sqlmodel import Session
     from app.database import engine
-    from app.config import VIDEO_MODELS, IMAGE_MODELS, LLM_MODELS, MODEL_CATALOG_VERIFIED_AT
+    from app.config import VIDEO_MODELS, IMAGE_MODELS, LLM_MODELS, MODEL_CATALOG_VERIFIED_AT, heygen_prices
     from app.services.model_inventory import build_video_inventory
     with Session(engine) as db:
         inventory = build_video_inventory(db)
@@ -570,9 +576,21 @@ async def list_models():
         for key, config in VIDEO_MODELS.items()
         if config.get("show_in_catalog") or inventory[key]["history"]["attempts"] or inventory[key]["history"]["video_assets"]
     }
+    if "heygen-video-1" in used_models:
+        used_models["heygen-video-1"].update(heygen_prices())
     return {
         "verified_at": MODEL_CATALOG_VERIFIED_AT,
         "video": used_models,
         "image": IMAGE_MODELS,
         "llm": LLM_MODELS,
+    }
+
+
+@app.get("/api/providers")
+async def provider_keys():
+    """Presence only: never return key values, prefixes, or authentication claims."""
+    return {
+        "openrouter": bool(settings.openrouter_api_key.strip()),
+        "heygen": bool(settings.heygen_api_key.strip()),
+        "fal": bool(settings.fal_api_key.strip()),
     }

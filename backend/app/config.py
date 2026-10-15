@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 import os
+from datetime import date, datetime, timezone
 
 # Resolve project root: .../musicvideo/  (one level up from backend/)
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +14,7 @@ class Settings(BaseSettings):
     suno_api_key: str = ""
     suno_api_base: str = "https://api.sunoapi.org"
     fal_api_key: str = ""
+    heygen_api_key: str = ""
     storage_dir: str = os.path.join(_BACKEND_DIR, "storage")
     frontend_url: str = "http://localhost:3000"
     # Public base URL where the backend (and therefore /storage/*) is reachable
@@ -47,6 +49,34 @@ MODEL_CATALOG_VERIFIED_AT = "2026-09-24"
 # song is muxed at assembly, so pricing.video_cost() uses without_audio.
 # ---------------------------------------------------------------------------
 VIDEO_MODELS = {
+    "heygen-video-1": {
+        "name": "HeyGen Video 1",
+        "model_id": "heygen-video-1",
+        "provider": "heygen",
+        "show_in_catalog": True,
+        "tier": "cheap",
+        "tagline": "5–15 second shots with first-frame or character/song references",
+        "durations": list(range(5, 16)),
+        "resolutions": ["480p", "768p"],
+        "aspects": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        "supports_first_frame": True,
+        "supports_last_frame": False,
+        "supports_reference_images": True,
+        "supports_audio_input": True,
+        "audio_input_mode": "heygen_r2v",
+        "audio_resolutions": ["480p", "768p"],
+        "audio_reference_support": "app",
+        "pricing": {
+            "480p": {"with_audio": 0.02, "without_audio": 0.02},
+            "768p": {"with_audio": 0.03, "without_audio": 0.03},
+        },
+        "reference_pricing": {"480p": 0.04, "768p": 0.06},
+        "audio_pricing": {"480p": 0.04, "768p": 0.06},
+        "max_duration": 15,
+        "audio_note": "Sends the scene song slice and named characters' active portraits directly to HeyGen. Singing/lip-sync timing is experimental; assembly keeps the original song.",
+        "reference_note": "First-frame mode uses the scene/chained image exactly. Character mode sends active portraits. Song mode sends portraits plus a scene image for composition, without an exact first-frame anchor.",
+        "note": "50% launch promotion through October 31, 2026. Estimates automatically switch to standard rates afterward. Image and audio references add no input charge.",
+    },
     "ltx-2.5-fast": {
         "name": "LTX 2.5 Fast",
         "provider": "fal",
@@ -515,12 +545,25 @@ VIDEO_MODELS = {
 }
 
 
+def heygen_prices(on_date: date | None = None) -> dict:
+    """Keep the API catalog and billing estimates aligned across the promo expiry."""
+    today = on_date or datetime.now(timezone.utc).date()
+    discount = 0.5 if today < date(2026, 11, 1) else 1.0
+    standard = {"480p": 0.02 * discount, "768p": 0.03 * discount}
+    reference = {"480p": 0.04 * discount, "768p": 0.06 * discount}
+    return {
+        "pricing": {res: {"with_audio": rate, "without_audio": rate} for res, rate in standard.items()},
+        "reference_pricing": reference,
+        "audio_pricing": reference,
+    }
+
+
 def video_uses_audio_input(model_cfg: dict, audio_sync_enabled: bool = False) -> bool:
     """Whether this selection uses a connected song-driven provider route."""
     return bool(
         (audio_sync_enabled or model_cfg.get("requires_audio_input"))
         and model_cfg.get("supports_audio_input")
-        and (model_cfg.get("fal_audio_model_id") or model_cfg.get("fal_r2v_model_id"))
+        and (model_cfg.get("provider") == "heygen" or model_cfg.get("fal_audio_model_id") or model_cfg.get("fal_r2v_model_id"))
     )
 
 
