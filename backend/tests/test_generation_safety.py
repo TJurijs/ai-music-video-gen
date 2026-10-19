@@ -94,7 +94,7 @@ def test_old_claim_with_active_job_stays_locked(test_engine):
         assert scene.status == "generating_video"
 
 
-def test_audio_preflight_uses_fal_route_pricing_and_resolutions(
+def test_audio_preflight_rejects_quality_missing_from_fal_route(
     test_engine, tmp_path: Path, monkeypatch,
 ):
     still = tmp_path / "still.jpg"
@@ -121,11 +121,11 @@ def test_audio_preflight_uses_fal_route_pricing_and_resolutions(
 
         report = scene_generation_preflight(scene, db, phase="video")
 
-    assert report["ready"] is True
+    assert report["ready"] is False
     assert report["provider"] == "fal"
     assert report["route"] == "seedance-r2v"
     assert report["estimated_video_cost"] == pytest.approx(0.72)
-    assert any("480p" in warning for warning in report["warnings"])
+    assert any("4K" in error and "480p" in error for error in report["errors"])
     assert any("exact first/last-frame" in warning for warning in report["warnings"])
 
 
@@ -168,9 +168,9 @@ def test_character_matcher_uses_word_boundaries(test_engine, tmp_path: Path):
         ))
         db.commit()
 
-        assert _find_character_references(scene, db, scene.video_prompt) == []
+        assert _find_character_references(scene, db) == []
         scene.video_prompt = "Al walks into frame"
-        assert _find_character_references(scene, db, scene.video_prompt) == [str(portrait)]
+        assert _find_character_references(scene, db) == [str(portrait)]
 
 
 @pytest.mark.asyncio

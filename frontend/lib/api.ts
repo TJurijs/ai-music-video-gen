@@ -183,7 +183,9 @@ export const api = {
       request<Scene>("/scenes", { method: "POST", body: JSON.stringify(data) }),
     update: (id: number, data: Partial<Scene>) =>
       request<Scene>(`/scenes/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
-    updateTiming: (id: number, data: { duration: number; video_model?: string; resolution?: string; audio_sync_enabled?: boolean; image_model?: string; image_model_override?: boolean }) =>
+    setEndFrame: (id: number, sourceSceneId: number | null) =>
+      request<Scene>(`/scenes/${id}/end-frame`, { method: "POST", body: JSON.stringify({ source_scene_id: sourceSceneId }) }),
+    updateTiming: (id: number, data: { duration: number; video_model?: string; resolution?: string; audio_sync_enabled?: boolean; image_model?: string; image_model_override?: boolean; video_model_override?: boolean; video_reference_mode?: "frame" | "character"; chain_from_prev?: boolean; kling_elements?: import("./types").KlingElementSelection[] }) =>
       request<{ scenes: Scene[]; shifted_scenes: number }>(`/scenes/${id}/timing`, { method: "POST", body: JSON.stringify(data) }),
     delete: (id: number) => request<void>(`/scenes/${id}`, { method: "DELETE" }),
     deleteAll: (projectId: number) =>
@@ -212,6 +214,11 @@ export const api = {
     chainToNext: (sceneId: number) =>
       request<Scene>(`/scenes/${sceneId}/chain-next`, { method: "POST" }),
     generateBatch: (data: {
+      timing_mode?: "fixed" | "adaptive";
+      video_model?: string;
+      resolution?: string;
+      audio_sync_enabled?: boolean;
+      plan_token?: string;
       project_id: number;
       song_id: number;
       target_scene_duration?: number;
@@ -261,6 +268,20 @@ export const api = {
     // the browser's save dialog. Returning the URL keeps the call site simple.
     firstFrameUrl: (sceneId: number) => `/api${`/scenes/${sceneId}/first-frame`}`,
     audioChunkUrl: (sceneId: number) => `/api${`/scenes/${sceneId}/audio-chunk`}`,
+    uploadImage: async (sceneId: number, file: File): Promise<Scene> => {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`${BASE}/scenes/${sceneId}/upload-image`, { method: "POST", body: form });
+      if (!res.ok) throw await responseError(res);
+      return res.json();
+    },
+    uploadEndFrame: async (sceneId: number, file: File): Promise<Scene> => {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`${BASE}/scenes/${sceneId}/end-frame/upload`, { method: "POST", body: form });
+      if (!res.ok) throw await responseError(res);
+      return res.json();
+    },
     uploadVideo: async (sceneId: number, file: File) => {
       const fd = new FormData();
       fd.append("file", file);

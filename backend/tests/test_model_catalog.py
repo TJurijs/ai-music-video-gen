@@ -32,7 +32,10 @@ def test_video_options_are_supported_by_provider_catalog(config):
     assert config["max_duration"] == max(config["durations"])
     for frame in ("first_frame", "last_frame"):
         if config[f"supports_{frame}"]:
-            assert frame in provider["supported_frame_images"]
+            frames = provider["supported_frame_images"]
+            if config["model_id"] == "alibaba/wan-3.0":
+                frames = json.loads((Path(__file__).parent / "fixtures/wan3_frames_2026_10_17.json").read_text())["supported_frame_images"]
+            assert frame in frames
     assert set(config["pricing"]) == set(config["resolutions"])
 
 

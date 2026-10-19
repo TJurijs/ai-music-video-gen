@@ -12,174 +12,91 @@ from app.services.audio_analysis import words_in_range, beats_in_range
 from app.services.llm_json import parse_llm_json, strip_fences_and_prose
 
 
-SCENE_PLAN_SYSTEM = """You are a music video director and cinematographer.
-Given song analysis + an optional story seed + a fixed cast of characters,
-write a scene-by-scene plan that tells ONE coherent story through SIMPLE, OBSERVABLE ACTIONS.
+class PromptValidationError(ValueError):
+    """A completed LLM response cannot safely replace the saved prompts/plan."""
 
-CRITICAL — How the rendering pipeline works:
-- For each scene, we render a STILL IMAGE (image_prompt → photorealistic frame).
-- For each scene, we then render a VIDEO that starts ON THAT STILL and plays out the motion of ONE self-contained shot.
-- Scenes are joined by HARD CUTS in the final assembly. No frame anchoring between scenes — adjacent clips are independent shots.
 
-CRITICAL — What the underlying video models can and CAN'T render. Plan accordingly:
-✓ RELIABLE — write actions like these:
-  - Gross body motion: walks, turns, runs, sits, kneels, falls, reaches, lifts, throws, pushes, points
-  - Head + gaze: turns head, looks at X, looks away, closes eyes
-  - Camera moves: pan, push-in, dolly, truck, crane, tilt, handheld shake
-  - Environment: rain falls, smoke billows, lights flicker, neon glows, wind catches fabric
-  - Object interactions: picks up X, opens Y, drops Z, lights a cigarette
-✗ UNRELIABLE — these get butchered or ignored, AVOID them:
-  - Internal/emotional states: "longing", "remembers", "introspective", "conflicted"
-  - Micro-expressions: "subtle smile", "tear forms", "eyes flicker with memory"
-  - Narrative abstractions: "the past haunts her", "she chooses freedom"
-  - Sub-second gestures: tiny finger movements, single-frame eye-flicks
-  - Anything that requires reading the character's mind
-The model can only render what a CAMERA WOULD SEE. Tell the story through what characters DO and WHERE THEY GO.
+def resolve_story_brief(*candidates: Optional[str]) -> Optional[str]:
+    """Fallback only for absent values; an explicit empty brief stays cleared."""
+    value = next((value for value in candidates if value is not None), None)
+    return value.strip() or None if value is not None else None
 
-OUTPUT FORMAT — image_prompt and video_prompt MUST use this tagged structure:
 
-  [STYLE]
-  <COMPACT distillation of the project style as a comma-separated cue list. 1–3 short lines, ~30 words max. NEVER copy the project style prose verbatim — extract the essential visual cues (film stock, palette, lens, lighting feel, grain, references). Per-scene deltas only when the scene genuinely shifts (e.g. interior tungsten vs exterior neon).>
+# Shared across planning, expansion and continuation so their creative
+# priorities cannot contradict each other.
+DIRECTOR_RULES = """You translate the user's music-video brief into clear, filmable shots.
 
-  [SCENE]
-  <ONE observable moment / ONE observable action. Camera framing + characters (by name) + setting + simple action verb. This is where 80% of the prompt content lives — [STYLE] is intentionally short so [SCENE] gets the model's attention.>
+PRIORITIES, in order:
+1. Preserve the user's video description, explicit scene sequence and this scene's
+   requested start, action and destination. A numbered progression is a shot list:
+   execute only the current numbered beat; reserve later beats for later scenes.
+2. Images labeled OPENING FRAME define the actual starting composition. A supplied
+   TARGET END FRAME defines the intended destination. Describe a feasible visible
+   transition between them; do not replace the opening with a remembered view.
+   A COMPOSITION REFERENCE only guides appearance and layout; it does not fix the
+   first frame. Respect the image roles and route capabilities in the request.
+3. Keep established identity, wardrobe, environment and spatial geometry coherent.
+4. Apply the project's visual style to the requested content. Style, lyrics and
+   generated song analysis support the brief; they never replace its subject,
+   progression, camera direction or destination. Song analysis is interpretation,
+   not a user instruction. Use lyric imagery only where it fits the requested shot.
 
-If a single clip genuinely needs TWO distinct beats (e.g. character walks in, then opens a door), tag them [SCENE 1] and [SCENE 2] inside that prompt. Use sparingly — default is one [SCENE] per clip. Most scenes are one shot, one action.
+SHOT DESIGN:
+- One principal action and one camera intention, paced across the given duration.
+  Prefer concrete visible changes over emotional abstractions or unrelated details.
+- A continuous move may span many clips. Repeat the same camera direction when
+  requested: for a pullback, the established subject becomes progressively smaller.
+  Do not restart the reveal, cut back to a face, reverse the camera or invent a
+  new angle just to vary shots. Stop at this scene's destination, not a later one.
+- Do not introduce a loop, return to the opening, climax or resolution unless the
+  brief asks for it at THIS point. A batch ending is not the story ending.
+- Assembly joins clips directly. Depending on the selected route, the previous
+  rendered final frame is either an opening anchor or a loose composition
+  reference. Never promise pixel-perfect joins for a reference-only route or
+  merely because neighboring text descriptions match.
+- A reference portrait establishes identity, not the camera composition. Name only
+  cast members actually visible in this shot, using exact cast names; do not force
+  a person into a landscape, planet or other shot that does not call for them.
+- Do not add photorealism, elaborate lighting, effects or a new setting when the
+  chosen style/brief calls for something else. Preserve intentional stylization.
 
-[STYLE] distillation — bad vs good:
-  ✗ BAD (overwhelms the scene): "The visual style is defined by a high-contrast 'Electric Noir' aesthetic, featuring a triadic color palette of neon cobalt, acid magenta, and hazardous sulfur-yellow set against deep, crushed-black shadows. Lighting is characterized by harsh, low-key silhouettes with ultra-bright colored rim lighting and frequent volumetric god-rays piercing through thick haze and heavy rain, using anamorphic lenses..."
-  ✓ GOOD (compact cues): "Cyberpunk noir, anamorphic lens with horizontal blue streaks, neon cobalt + acid magenta + sulfur yellow on crushed blacks, volumetric god-rays through haze, 35mm grain."
+PROMPT SHAPE:
+image_prompt describes only frame one: framing, visible subjects, setting and pose.
+video_prompt describes motion FROM that frame, its direction and intended endpoint.
+Their starting composition, visible cast, wardrobe, light, props and weather agree.
+Use [STYLE] with up to 20 words of visual cues, then [SCENE] with concise plain
+sentences. Aim for 40-100 words per prompt; essential constraints matter more than
+the word target. Do not repeat portrait biographies or long lists of prohibitions.
+Before responding, check the exact scene beat, start/end scale, camera direction,
+visible cast and duration against the user brief. Return only the requested JSON.
+"""
 
-Hard rules — non-negotiable:
-1. Narrative arc through actions. Story advances via what characters DO, not what they feel. Beginning = arrival / setup. Middle = a turn / encounter / decision shown through action. End = resolution shown through action (departs / falls / embraces / shatters).
-2. Character continuity. Use ONLY characters from the provided cast. Refer to each by EXACT name every time they appear in shot — this name binds the scene to their reference portrait downstream.
-3. Setting + wardrobe continuity. Locations and looks introduced early should persist; new locations need a transition reason.
-4. Image_prompt = opening frame. A pose that AFFORDS the video_prompt's motion. No description of inner state.
-5. Video_prompt = observable verbs only. Body verbs, camera moves, environment shifts. NO emotion words.
-6. Always name characters in BOTH prompts — never "she" / "the singer" / "the figure".
+SCENE_PLAN_SYSTEM = DIRECTOR_RULES + """
+Plan the supplied timeline in scene order. If no explicit visual sequence exists,
+develop a coherent progression from the brief, using song context for pacing.
+Never invent extra people when a cast is empty; an environment-only video is valid.
+Return a JSON array of objects with order, audio_start, audio_end, description,
+image_prompt, video_prompt and lyrics_segment. Description is one visible beat.
+"""
 
-CRITICAL — image_prompt and video_prompt MUST AGREE within a single scene.
-The image is rendered FIRST and becomes the literal first_frame of the
-video. The video model then animates the motion described in video_prompt
-STARTING FROM THOSE PIXELS. Contradictions between the two get rendered
-as visible glitches (the image shows day, the video describes night —
-the model either ignores half the video_prompt or morphs jarringly).
-
-Before emitting each scene, verify these match between the two prompts:
-- **Setting**: same place, same architecture, same key props. If video
-  says "walks through the corridor", image must show a corridor.
-- **Time of day + weather**: same. Day + sunny image / night + rain video
-  is a contradiction. Pick one and put it in both.
-- **Cast on screen**: every character the video_prompt names doing
-  something must be PRESENT in the image_prompt's composition. Don't
-  introduce a new character mid-video.
-- **Wardrobe**: same outfit / hair / accessories described in both. If
-  image says "auburn hair, leather jacket", video says the same.
-- **Starting pose**: image shows the pose the video's first action will
-  flow FROM. If video says "Lena turns her head", image shows Lena's
-  head in the pre-turn position (e.g. facing away). If video says
-  "kneels down", image shows standing (not already kneeling).
-- **Framing**: image's camera framing matches the video's STARTING
-  framing. If video says "the camera dollies in from wide to close",
-  image is a wide shot. If video opens on close-up, image is close-up.
-- **Props the video uses**: any object the video mentions (gun, glass,
-  cigarette, photograph) must be VISIBLE in the image.
-
-If the lyric pulls in two different concrete images (e.g. "fire" and
-"rain"), pick ONE for this scene's image — the one the on-screen action
-will interact with — and put the other in the next scene. Don't split
-within a single scene.
-
-GOOD vs BAD alignment:
-  ✗ BAD: image_prompt "Lena sits at a sunlit cafe table"
-         video_prompt "Lena walks through neon-lit rain at night"
-         (different place + time + weather + pose — model can't render this)
-  ✓ GOOD: image_prompt "Lena (auburn, leather jacket) stands at the
-          alley's mouth, facing into magenta neon and slanting rain"
-          video_prompt "Lena steps forward into the alley as the rain
-          intensifies; camera pushes in slowly"
-          (same place, weather, time, framing — motion flows from the pose)
-
-Respond ONLY with a valid JSON array of scene objects."""
-
-SCENE_PLAN_USER = """Song: "{title}" {artist_line}
-Style/Mood: {style}
-Aspect Ratio: {aspect_ratio}
+SCENE_PLAN_USER = """USER VIDEO BRIEF (authoritative):
+{story_seed_block}
+Song: "{title}" {artist_line}
+Project visual style: {style}
+Aspect ratio: {aspect_ratio}
 {tempo_line}
-
-Cast (use these names verbatim — and only these):
+Cast (names only when visible):
 {characters}
 
-{theme_block}{story_seed_block}{lyrics_block}Musical sections and their lyrics:
+{theme_block}{lyrics_block}Musical sections:
 {sections_with_lyrics}
 
-Create {scene_count} scenes aligned to the music.
-Cinematic rules:
-- Align scene boundaries to beat markers or section boundaries when possible
-- Match visual energy to musical energy (quiet verse = intimate, chorus = wide/dynamic)
-- Vary shot types (wide, medium, close-up, POV, aerial) but keep characters recognizable
-- If lipsync is possible (a character is singing on-camera), set lipsync_suggested=true
-
-LYRICS DRIVE WHAT WE SEE — this is critical:
-- For EVERY scene, read its lyrics_segment carefully. Find the CONCRETE imagery in it: places, objects, weather, body actions, materials, named characters, specific events.
-- Reflect that concrete imagery DIRECTLY in the scene's image_prompt and/or video_prompt. The visual should make a viewer who hears the lyric think "yes, that".
-  - Lyric "she walked through the rain" → scene shows walking in rain
-  - Lyric "broken glass on the floor" → frame includes broken glass on the floor
-  - Lyric "burning through the night" → fire / flame / glowing embers in the shot
-  - Lyric "I held the ring tight" → character grips a ring
-  - Lyric "the city was silent" → wide shot of an empty city street
-  - Lyric "she lit a cigarette" → character lighting a cigarette
-- For abstract / metaphorical lines ("my heart aches", "lost in time", "the world burns inside me"), DO NOT render literally. Use the line's MOOD to color the lighting / posture / camera pacing — but the on-screen action should be something concrete from elsewhere in the scene's lyric or from the story seed.
-- Instrumental sections (no lyrics for those seconds): drive the visual entirely from the story seed's arc. Don't invent unrelated imagery.
-
-The relationship between story seed and lyrics:
-- The STORY SEED is the through-line — the overarching arc the video tells.
-- The LYRICS are the per-scene flavor — concrete imagery to ground each beat.
-- They work together: the seed says WHERE the story is going; the lyrics say WHAT we see along the way.
-- If a lyric and the seed seem to disagree, follow the lyric for THIS scene — the seed's arc continues in the next.
-
-Plan each scene as a SELF-CONTAINED SHOT joined by hard cuts. Tell the story through OBSERVABLE ACTIONS the video model can actually render — not internal states the model will misread.
-
-Return a JSON array. Every image_prompt and video_prompt MUST use the [STYLE] / [SCENE] tagged format:
-
-[
-  {{
-    "order": 1,
-    "audio_start": 0,
-    "audio_end": 12,
-    "description": "Lena watches the city burn from a rooftop.",
-    "image_prompt": "[STYLE]\\n1990s 35mm cross-processed film, deep cyan shadows, warm amber highlights, heavy film grain, photorealistic 8K.\\n\\n[SCENE]\\nWide shot: Lena (auburn hair, black leather jacket) stands at the rooftop ledge frame-left, facing the city. Distant fires glow orange across the skyline; smoke rises into the night. Golden rim light catches her silhouette.",
-    "video_prompt": "[STYLE]\\n1990s 35mm cross-processed, film grain, photorealistic.\\n\\n[SCENE]\\nLena watches the burning city; flames flicker in the distance. The camera pushes in slowly. Embers drift past her in slow motion.",
-    "lyrics_segment": "burning through the night",
-    "lipsync_suggested": false,
-    "camera": "wide → push-in",
-    "mood": "epic, contemplative",
-    "characters_in_scene": ["Lena"]
-  }},
-  {{
-    "order": 2,
-    "audio_start": 12,
-    "audio_end": 20,
-    "description": "Lena steps over broken glass and opens a door.",
-    "image_prompt": "[STYLE]\\n1990s 35mm, magenta neon practicals, film grain, photorealistic.\\n\\n[SCENE]\\nMedium shot: Lena facing camera-right, standing in a corridor strewn with shards of broken glass that catch the neon light. A door upstage. Shallow depth of field.",
-    "video_prompt": "[STYLE]\\n1990s 35mm, magenta neon, photorealistic.\\n\\n[SCENE 1]\\nLena walks forward; broken glass crunches and glints under her boots. The camera trucks with her left-to-right.\\n\\n[SCENE 2]\\nLena reaches the door, grips the handle, and pulls it open.",
-    "lyrics_segment": "stepping over what we broke",
-    "lipsync_suggested": false,
-    "camera": "medium tracking",
-    "mood": "resolute",
-    "characters_in_scene": ["Lena"]
-  }},
-  ...
-]
-(Notice: scene 1's lyric "burning through the night" → fires, smoke, embers. Scene 2's lyric "stepping over what we broke" → broken glass underfoot. The lyrics' concrete imagery shows up as on-screen content.)
-
-Rules of thumb for each scene:
-- Pick ONE clear action for the scene (or two if the duration is long and the music supports two beats).
-- Image_prompt = the pose at frame 1. Composition + framing + setting + lighting. No motion, no inner state.
-- Video_prompt = the action played out. Simple verbs (walks, turns, looks, reaches, falls, lights, opens, throws). No emotions, no thinking, no memory.
-- Use [SCENE 1] / [SCENE 2] inside one video_prompt ONLY when two clearly distinct beats fit in the clip. Default to one [SCENE].
-- The [STYLE] block in each prompt should carry the project's visual style consistently. Per-scene tweaks (e.g. "now indoors, tungsten warmth replaces magenta neon") only when the scene actually shifts environments."""
-
+Create {scene_count} scenes across the song. Follow the explicit beat order in the
+brief. If it gives no beat order, use the music to pace a coherent progression.
+Image prompts depict each clip's opening; video prompts carry it to that clip's
+destination. Honor continuous moves or independent shots as the brief requests.
+Return the scene array described in the system instructions.
+"""
 
 async def auto_plan_scenes(
     title: str,
@@ -206,7 +123,7 @@ async def auto_plan_scenes(
 
     characters_text = "\n".join(
         f"  - {c['name']}: {c['description']}" for c in characters
-    ) if characters else "  (none defined — invent ONE protagonist. Fit the song's visual world, but do NOT mirror the song's emotional tone in their physical appearance. Give them a specific real body type, skin tone, and wardrobe — not a gaunt/pale archetype just because the song is melancholic.)"
+    ) if characters else "  (none defined — use the brief's subjects; do not invent a protagonist)"
 
     artist_line = f"by {artist}" if artist else ""
 
@@ -237,7 +154,7 @@ async def auto_plan_scenes(
         if chars and isinstance(chars, list):
             theme_lines.append(f"  Characters mentioned in lyrics: {', '.join(chars)}")
         if theme_lines:
-            theme_block = "Lyric / theme analysis (anchor the visual story to this):\n" + "\n".join(theme_lines) + "\n\n"
+            theme_block = "Song analysis (supporting context; the user's brief takes priority):\n" + "\n".join(theme_lines) + "\n\n"
         else:
             theme_block = ""
     else:
@@ -321,6 +238,8 @@ async def plan_scene_batch(
     batch_windows: list[tuple[int, int]],
     batch_start_index: int,
     total_scenes: int,
+    timing_outline: list | None = None,
+    video_contract: dict | None = None,
 ) -> list[dict]:
     """Plan + expand a batch of scenes in a single LLM call.
 
@@ -331,8 +250,8 @@ async def plan_scene_batch(
     The LLM receives:
       - Project context (theme / mood / style / song lyrics / characters / seed)
       - The fixed audio windows the batch must fill
-      - ALL previously-generated scenes (their description + image_prompt +
-        video_prompt) so continuity holds across batches
+      - Descriptions of all earlier scenes, plus the last two scenes' prompts,
+        so the overall progression and immediate handoff remain visible
     Returns scene dicts with full image_prompt + video_prompt — no separate
     expand pass needed.
     """
@@ -342,11 +261,11 @@ async def plan_scene_batch(
 
     characters_text = "\n".join(
         f"  - {c['name']}: {c['description']}" for c in characters
-    ) if characters else "  (none defined — invent ONE protagonist. Fit the song's visual world but DO NOT mirror the song's emotional tone in the character's physical appearance.)"
+    ) if characters else "  (none defined — use the brief's subjects; do not invent a protagonist)"
 
     if story_seed and story_seed.strip():
         seed_block = (
-            f"Story direction (the user's narrative seed — every scene anchors to this):\n"
+            f"USER VIDEO BRIEF (authoritative; preserve the explicit scene order):\n"
             f"  {story_seed.strip()}\n\n"
         )
     else:
@@ -364,7 +283,7 @@ async def plan_scene_batch(
             v = theme_analysis.get(k_)
             if v and isinstance(v, str) and v.strip():
                 theme_lines.append(f"  {label}: {v.strip()}")
-        theme_block = ("Lyric / theme analysis (anchor the visual story to this):\n"
+        theme_block = ("Song analysis (supporting context; the user's brief takes priority):\n"
                        + "\n".join(theme_lines) + "\n\n") if theme_lines else ""
     else:
         theme_block = ""
@@ -377,20 +296,20 @@ async def plan_scene_batch(
     else:
         lyrics_block = ""
 
-    # Render previously-generated scenes so the LLM keeps continuity. Include
-    # description + image_prompt + video_prompt (not just one) — the rich
-    # prompts carry the visual vocabulary the new scenes should match.
+    # Keep the whole beat sequence, but only recent full prompts. Repeating every
+    # old shot's prose otherwise drowns out the user's brief on longer projects.
     if previous_scenes:
         prev_lines = ["SCENES ALREADY PLANNED (for continuity — match this visual vocabulary):"]
-        for s in previous_scenes:
+        for index, s in enumerate(previous_scenes):
             prev_lines.append(
                 f"  Scene #{s.get('order')} ({s.get('audio_start')}-{s.get('audio_end')}s): "
                 f"{(s.get('description') or '').strip()}"
             )
-            if (s.get("image_prompt") or "").strip():
-                prev_lines.append(f"    image_prompt: {s['image_prompt'][:400]}")
-            if (s.get("video_prompt") or "").strip():
-                prev_lines.append(f"    video_prompt: {s['video_prompt'][:400]}")
+            if index >= len(previous_scenes) - 2:
+                if (s.get("image_prompt") or "").strip():
+                    prev_lines.append(f"    image_prompt: {s['image_prompt']}")
+                if (s.get("video_prompt") or "").strip():
+                    prev_lines.append(f"    video_prompt: {s['video_prompt']}")
         previous_block = "\n".join(prev_lines) + "\n\n"
     else:
         previous_block = ""
@@ -407,26 +326,32 @@ async def plan_scene_batch(
     batch_block = "Scenes to plan in THIS batch (fixed audio windows — fill in the prompts):\n" + "\n".join(batch_lines)
 
     user_msg = (
+        f"{seed_block}"
         f"Song: \"{title}\" {artist_line}\n"
         f"{tempo_line}\n"
         f"Project visual style: {style or 'cinematic, modern music video'}\n"
         f"Aspect ratio: {aspect_ratio}\n\n"
         f"Cast (use these names VERBATIM when characters are on screen):\n"
         f"{characters_text}\n\n"
-        f"{seed_block}{theme_block}{lyrics_block}"
+        f"{theme_block}{lyrics_block}"
         f"Sectional structure (the LLM-side context for pacing):\n{sections_with_lyrics}\n\n"
         f"{previous_block}"
+        + ("FULL-SONG TIMING OUTLINE (reserved story beat per scene):\n" + json.dumps(timing_outline, ensure_ascii=False) + "\n\n" if timing_outline else "")
+        + ("CONNECTED VIDEO MODE (respect its inputs and limitations):\n" + json.dumps(video_contract, ensure_ascii=False) + "\n\n" if video_contract else "")
+        +
         f"{batch_block}\n\n"
         f"Total plan size: {total_scenes} scenes. This batch is scenes "
         f"#{batch_start_index + 1}–#{batch_start_index + len(batch_windows)}.\n\n"
-        f"Every clip must be exactly {target_scene_duration:g}s. The song ends at "
+        f"Every clip must match its own listed window exactly. Preferred pacing is {target_scene_duration:g}s; do not change any listed duration. The song ends at "
         f"{duration:g}s; any final clip extending beyond that will be trimmed in "
-        "assembly. Place the closing action before the song ends, then hold.\n\n"
+        "assembly. On the FINAL scene only, finish its requested action before "
+        "the song ends, then sustain the resulting composition. This batch's "
+        "last scene is not necessarily the final scene.\n\n"
         f"Return a JSON array of exactly {len(batch_windows)} scene objects, in order. Each:\n"
         f"  - order: integer (match the # shown above)\n"
         f"  - audio_start, audio_end: integers (match the window shown — do NOT change)\n"
         f"  - description: ONE sentence, observable\n"
-        f"  - image_prompt: [STYLE]\\n... \\n\\n[SCENE]\\n... (full opening-frame spec, photo-real, no motion)\n"
+        f"  - image_prompt: [STYLE]\\n... \\n\\n[SCENE]\\n... (opening frame in the requested style, no motion)\n"
         f"  - video_prompt: [STYLE]\\n... \\n\\n[SCENE]\\n... (the motion within this single shot)\n"
         f"  - lyrics_segment: empty string — backend slices from word timestamps\n"
     )
@@ -439,7 +364,30 @@ async def plan_scene_batch(
         model=llm_model,
         json_mode=True,
     )
-    return _parse_json_scenes(raw)
+    scenes = _parse_json_scenes(raw)
+    if len(scenes) != len(batch_windows):
+        raise PromptValidationError(
+            f"Scene planner returned {len(scenes)} scenes for {len(batch_windows)} requested windows; "
+            "the existing plan was preserved."
+        )
+    # Never silently attach a reordered/missing scene to the wrong part of the
+    # user's sequence. Timestamps are authoritative app inputs, not LLM output.
+    for index, scene in enumerate(scenes):
+        expected_order = batch_start_index + index + 1
+        if not isinstance(scene, dict):
+            raise PromptValidationError(f"Scene planner returned an invalid scene #{expected_order}.")
+        if "order" in scene and (
+            type(scene["order"]) is not int or scene["order"] != expected_order
+        ):
+            raise PromptValidationError(f"Scene planner returned scenes out of order; expected scene #{expected_order}.")
+        for field in ("description", "image_prompt", "video_prompt"):
+            if not isinstance(scene.get(field), str) or not scene[field].strip():
+                raise PromptValidationError(f"Scene planner returned an empty or invalid {field} for scene #{expected_order}.")
+            scene[field] = scene[field].strip()
+        scene["order"] = expected_order
+        scene["audio_start"], scene["audio_end"] = batch_windows[index]
+        scene["lyrics_segment"] = ""
+    return scenes
 
 
 def _parse_json_scenes(raw: str) -> list:
@@ -450,14 +398,18 @@ def _parse_json_scenes(raw: str) -> list:
     one-key object with a list value) instead of returning a bare list."""
     text = strip_fences_and_prose(raw)
     try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Scene planner returned invalid JSON: {e}\n{raw[:500]}")
-    if isinstance(parsed, list):
-        return parsed
-    if isinstance(parsed, dict):
-        return parsed.get("scenes") or next((v for v in parsed.values() if isinstance(v, list)), [])
-    raise ValueError(f"Scene planner returned unexpected JSON type {type(parsed).__name__}: {raw[:300]}")
+        if text.startswith("["):
+            return parse_llm_json(raw, expect="list", context="Scene planner")
+        parsed = parse_llm_json(raw, context="Scene planner")
+    except ValueError as exc:
+        raise PromptValidationError(str(exc)) from exc
+    if isinstance(parsed.get("scenes"), list):
+        return parsed["scenes"]
+    if len(parsed) == 1:
+        value = next(iter(parsed.values()))
+        if isinstance(value, list):
+            return value
+    raise PromptValidationError("Scene planner returned an object without a scene array.")
 
 
 async def soften_prompt(
@@ -514,46 +466,32 @@ async def expand_style_description(
     raw_style: str,
     llm_model: str = "google/gemini-3-flash-preview",
 ) -> dict:
-    """Take a short rough style/mood (e.g. 'cyberpunk pc game' or 'old VHS')
-    and return a COMPACT visual-style cue list that gets stamped into every
-    image/video [STYLE] block.
-
-    The output is intentionally short (~12 words, single line) — long style
-    prose drowns out the scene-specific action in render prompts and risks
-    contradicting per-scene cues. The cue list distills only what the video
-    model needs to lock the look.
-
-    Returns: {"expanded": "..."}
-    """
+    """Clarify the chosen look without replacing the user's visual decisions."""
     raw = (raw_style or "").strip()
     if not raw:
         return {"expanded": ""}
 
-    user_prompt = f"""HARD CONSTRAINT: Your output MUST be a single line, ≤20 words total, comma-separated descriptors only. NO full sentences. NO prose. If your draft is over 20 words, rewrite it shorter before submitting.
-
-User-supplied style/mood for a music video: "{raw}"
-
-Distill this into a compact visual style cue list. This string gets stamped into every image and video render prompt's [STYLE] block — it must be short so it doesn't drown out the per-scene action.
-
-Include one cue from each category, comma-separated:
-- Era / film-stock (e.g. "1990s 35mm cross-processed", "VHS bleed", "modern digital sharp")
-- Palette (2-3 specific hues, e.g. "neon cobalt + acid magenta on crushed blacks")
-- Lens / camera (e.g. "anamorphic with blue streaks", "14mm handheld", "shallow DoF 35mm")
-- One genre/reference anchor if it sharpens the look (e.g. "Blade Runner", "Wong Kar-wai")
-
-Examples of correct output shape and length:
-  Input: "old VHS horror" → "VHS bleed + tracking glitches, murky green + ochre on crushed blacks, shaky 14mm handheld, Blair Witch aesthetic."
-  Input: "Wes Anderson pastel" → "Kodak 35mm, pale pink + pistachio + mustard, symmetrical flat-lay composition, wide-angle, Wes Anderson aesthetic."
-  Input: "1990s grunge MTV" → "1990s 16mm cross-processed, desaturated olive + mustard, 14mm fisheye handheld, MTV grunge aesthetic."
-
-Return JSON only: {{"expanded": "...one-line cue list, ≤20 words..."}}"""
-
+    instructions = """Turn the user's visual-style brief into a compact, reusable cue list.
+Preserve every explicit medium, palette, period, lens, camera/framing choice and
+exclusion. Clarify or compress wording; do not substitute a more fashionable look.
+Do not automatically add film stock, grain, photorealism, a director reference,
+handheld motion or a color palette that was not requested. When the brief leaves
+something open, a small compatible clarification is enough; every category need
+not be filled. Camera movement and narrative actions belong to scene prompts:
+do not invent a recurring move that could fight the scene's intended direction.
+If the user explicitly specifies a camera constraint, retain it.
+Use one line of comma-separated cues, usually 15-30 words. Keeping the user's
+requirements is more important than hitting a word count. Return JSON only:
+{"expanded": "..."}."""
     raw_resp = await openrouter.chat(
-        messages=[{"role": "user", "content": user_prompt}],
+        messages=[
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps({"user_style_brief": raw}, ensure_ascii=False)},
+        ],
         model=llm_model,
         json_mode=True,
     )
-    return parse_llm_json(raw_resp, context="Style AI Expand")
+    return _validated_prompt_fields(raw_resp, ("expanded",), "Style AI Expand")
 
 
 async def expand_character_description(
@@ -565,144 +503,73 @@ async def expand_character_description(
     other_characters: list[dict] | None = None,
     previous_description: str | None = None,
 ) -> dict:
-    """Deepen a character description and align it with project style + song
-    theme. Used to make characters feel like they belong in the music video.
+    """Add specific portrait details while keeping the user's chosen identity."""
+    instructions = """Refine this character's reference-portrait description.
 
-    Returns: {"description": "...", "trigger_word": "..."}
-    """
-    theme = theme_analysis or {}
-    theme_lines = []
-    for k, label in [
-        ("theme", "Song theme"),
-        ("narrative", "Song narrative"),
-        ("mood", "Song mood"),
-        ("visual_world", "Visual world"),
-    ]:
-        val = theme.get(k)
-        if val and isinstance(val, str) and val.strip():
-            theme_lines.append(f"  {label}: {val.strip()}")
-    theme_block = ("\n".join(theme_lines) + "\n") if theme_lines else "(no song theme available)\n"
+The CURRENT DESCRIPTION is the user's identity brief and takes priority over
+song analysis, style, other cast members and a previous generated alternative.
+Keep explicit age, gender, skin tone, ethnicity, body type, hair, eyes, facial
+features, wardrobe, palette, accessories and exclusions. Correct obvious typos
+without changing their meaning. Do not replace a specific trait to make the cast
+more varied or to fit the song's mood. A sad song does not imply a gaunt face.
 
-    other_chars_block = ""
-    if other_characters:
-        lines = [f"  - {c['name']}: {c['description']}" for c in other_characters if c.get("name") and c.get("description")]
-        if lines:
-            other_chars_block = (
-                "\nOther characters already in this cast (YOU MUST VISUALLY CONTRAST with all of them):\n"
-                + "\n".join(lines)
-                + "\n\nContrast rules — the new character MUST differ from every existing cast member on ALL of:\n"
-                "  • skin tone (pick a clearly different tone)\n"
-                "  • age bracket (at least 10 years apart from the closest)\n"
-                "  • hair (different color AND different length/texture)\n"
-                "  • build (different body type)\n"
-                "  • wardrobe dominant color (no two characters in the same hue family)\n"
-                "A casting director would never put two characters with the same look on screen together.\n"
-            )
+Fill only unspecified details. If helpful, distinguish the character through an
+unspecified silhouette, facial detail, accessory or clothing choice. Similarity
+to another cast member can be intentional: no mandatory age gap or different
+skin tone, hair, build or wardrobe palette. For an alternative, vary details you
+previously invented while retaining all explicit requirements in the current
+description. A previous attempt is context, not permission to erase the brief.
 
-    prev_desc_block = ""
-    if previous_description and previous_description.strip():
-        prev_desc_block = (
-            f"\nPrevious description that was REJECTED (do NOT repeat these traits):\n"
-            f"  {previous_description.strip()}\n"
-            "Generate a visually distinct alternative — different skin tone, different hair, different build, different wardrobe palette.\n"
-        )
+Describe the subject, not a scene: face, hair, eyes, build, clothing materials,
+silhouette and one or two recognizable details. Avoid environmental lighting,
+locations, lens instructions and plot actions that would fight scene prompts.
+Use plain visible traits. Preserve requested stylization or nonhuman features;
+do not force every character into a photorealistic human. Do not invent a celebrity
+comparison or stereotype. Prefer concrete feature descriptions over comparisons.
 
-    prompt = f"""You are a casting director for a music video. Deepen the
-following character so they feel like a fully realized person in this song's world.
-
-Project style: {style or "cinematic, modern music video"}
-Song context:
-{theme_block}{other_chars_block}{prev_desc_block}
-Character name: {name}
-Current description: {current_description or "(empty — invent from scratch. Fit the song's visual world and era, but DO NOT mirror the song's emotional tone in the character's physical appearance. A melancholic song does not mean a gaunt face — give this person a specific, real body type, skin tone, and wardrobe that feels grounded and human.)"}
-
-CRITICAL — Describe the PERSON only, not the world around them.
-
-A character description is a REFERENCE PORTRAIT spec. The image model uses it to render a head-and-shoulders portrait that gets attached to scene prompts later as an identity anchor. So:
-- WHO they are (face, build, hair, eyes, skin, distinguishing marks)
-- WHAT they wear (wardrobe materials and silhouettes)
-- WHAT they carry / their default posture
-
-The SCENE supplies the world around them (location, lighting, atmosphere, camera). Don't double-describe those in the character.
-
-✓ DO include — describes the person:
-  - Age range, build, posture default
-  - Skin tone, face shape, jaw, brow, cheekbones, eye color + shape, hair color + length + styling
-  - Makeup as personal styling: kohl-rimmed eyes, smudged eyeliner, dark lipstick
-  - Wardrobe in real materials: leather trench, mesh tank, silk shirt, denim, wool, vinyl — describe color and silhouette
-  - Real accessories: heavy signet ring, cigarette, chain necklace, leather gloves, antique watch
-  - Distinguishing marks: scar, tattoo design (real ink), birthmark
-  - Default expression: stern, watchful, hunched, predatory stillness
-
-✗ DO NOT include — those belong to the scene, not the character:
-  - Location / setting: "rain-slick alley", "volcanic cavern", "hotel corridor"
-  - Environmental lighting: "rim-lit by magenta neon", "framed by neon practicals"
-  - Atmospheric effects: "anamorphic blue lens flares", "swirling fog", "falling rain"
-  - Camera / framing cues: "wide shot", "shallow depth of field"
-  - Story moments / action: "lighting a cigarette as he turns"
-  - These override or fight the scene at render time.
-
-✗ DO NOT write these into the character — they render as cartoon:
-  - "synthetic skin", "matte obsidian", "polymer", "chrome skin", "metallic flesh"
-  - "fiber-optic lines on body", "circuit tattoos that glow", "hex-coded markings"
-  - "optic sensors", "scanner eyes", "data-stream eyes", "overclocked"
-  - "polygonal", "low-poly", "rendered in [engine]"
-  - "holographic" objects as core props (use physical objects)
-  - Sound descriptors ("hum", "buzz") — image cannot render sound
-  - Abstract concepts ("ageless deity", "embodiment of X")
-
-✗ DO NOT name real people — actors, models, musicians, public figures:
-  - Image generators refuse celebrity likenesses and return text-only refusals
-  - WRONG: "Cillian Murphy jawline", "a young Mads Mikkelsen"
-  - RIGHT: describe the actual features ("sharp angular jaw + slicked-back jet-black hair + pale skin")
-
-Rewrite rules:
-- 40–80 words, tight prose, no fluff
-- Cover age, build, face shape, skin, hair, eyes, signature wardrobe (real fabric), one defining accessory, default posture
-- Mood expressed via WARDROBE + POSTURE + EXPRESSION — never via setting
-- Keep the character recognizably HUMAN — a stylish person, not the style itself made flesh
-- DO NOT change the name — deepen, don't replace
-- SCRUB any celebrity / real-person references from the existing description. If it says "Cillian Murphy jawline" or any real person's name, REPLACE with the underlying feature shape. Output must contain ZERO real person names.
-- SCRUB any setting / atmospheric prose from the existing description. If it says "rim-lit by neon practicals in a rain-slick alley", remove that entirely — the scene supplies the world.
-
-Example of the right shape (~55 words, person-only, no setting):
-  "Early-40s stocky woman, round face, warm olive skin, thick black hair pulled back in a low bun with loose strands, dark brown eyes with no makeup. Structured burgundy wool blazer over a plain white shirt, straight-cut navy trousers, flat leather loafers. A chunky ceramic ring on her left hand. Measured, upright default posture."
-
-Return JSON only:
-{{
-  "description": "...60–120 word photoreal-human description...",
-  "trigger_word": "...optional short slug for LoRA later, lowercase, no spaces..."
-}}"""
+Aim for 40-80 words, without a rigid checklist that adds needless accessories.
+Keep the name unchanged. Return JSON with description and an optional trigger_word
+(a short lowercase slug, or an empty string)."""
+    context = {
+        "name": name,
+        "current_description": current_description or "",
+        "project_style_context": style or "",
+        "song_analysis_context": theme_analysis or {},
+        "other_cast_context": other_characters or [],
+        "previous_generated_alternative_context": previous_description or "",
+    }
     raw = await openrouter.chat(
-        messages=[{"role": "user", "content": prompt}],
+        messages=[
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False, indent=2)},
+        ],
         model=llm_model,
         json_mode=True,
     )
-    return parse_llm_json(raw, context="Character AI Expand")
+    result = _validated_prompt_fields(raw, ("description",), "Character AI Expand")
+    parsed = parse_llm_json(raw, context="Character AI Expand")
+    trigger_word = parsed.get("trigger_word")
+    result["trigger_word"] = trigger_word.strip() if isinstance(trigger_word, str) else ""
+    return result
 
 
 def _format_tempo_line(bpm: float, key: str) -> str:
-    """Translate raw BPM + key into a directorial cue the LLM can act on."""
-    if bpm <= 0:
-        tempo_desc = "(unknown tempo)"
-    elif bpm < 70:
-        tempo_desc = "very slow / ballad — favor static or floating shots, long takes, contemplative pacing"
+    """Supply musical pacing context without imposing cuts or camera movement."""
+    if bpm <= 0 or not math.isfinite(bpm):
+        return f"Tempo unknown | Key: {key} (musical context only)"
+    if bpm < 70:
+        tempo_desc = "very slow"
     elif bpm < 95:
-        tempo_desc = "slow / mid — slow tracking shots, lingering close-ups, room to breathe"
+        tempo_desc = "slow to moderate"
     elif bpm < 115:
-        tempo_desc = "moderate — balanced cuts, mix of static and movement"
+        tempo_desc = "moderate"
     elif bpm < 140:
-        tempo_desc = "upbeat — confident motion, dynamic camera, frequent cuts"
+        tempo_desc = "upbeat"
     elif bpm < 170:
-        tempo_desc = "fast — quick cuts, kinetic camera, energetic action"
+        tempo_desc = "fast"
     else:
-        tempo_desc = "very fast / aggressive — rapid cuts, jump cuts, intense kinetic visuals"
-
-    # Interpret minor vs major. Without explicit minor detection we lean on
-    # convention: keys ending in m or specific minor keys often signal minor.
-    # librosa returns just a note letter so we can't tell — so leave key as
-    # raw info and let the LLM cross-reference with the lyric mood.
-    return f"BPM: {bpm:.0f} ({tempo_desc}) | Key: {key}"
+        tempo_desc = "very fast"
+    return f"BPM: {bpm:.0f} ({tempo_desc}) | Key: {key} — pacing context only; preserve the brief's camera and shot design."
 
 
 def _build_sections_text(sections: list, words: list, beats: list) -> str:
@@ -885,144 +752,64 @@ async def generate_scene_prompts(
     duration_seconds: Optional[float] = None,
     story_seed: Optional[str] = None,
     llm_model: str = "google/gemini-3-flash-preview",
+    scene_order: Optional[int] = None,
+    total_scenes: Optional[int] = None,
+    first_frame_path: Optional[str] = None,
+    target_end_frame_path: Optional[str] = None,
+    scene_image_role: str = "first_frame",
 ) -> dict:
-    """Expand a scene description into detailed image_prompt + video_prompt
-    for ONE self-contained shot.
+    """Expand the requested scene beat, grounded in any selected frame anchors.
 
-    Scenes are joined by hard cuts in the final video — there's no frame
-    anchor between scene N's ending and scene N+1's beginning. This scene's
-    image_prompt is its own opening frame; its video_prompt is the motion
-    that happens within that single shot.
-
-    Adjacent scene context is passed to the LLM purely for narrative
-    coherence (so the story arcs read naturally) — NOT to bridge frames.
+    Neighbor descriptions give progression, not permission to execute a later
+    beat. When an opening image exists, the video must continue those pixels.
+    The returned prompts are validated before the router versions either one.
     """
-    char_text = "\n".join(f"  - {c['name']}: {c['description']}" for c in characters) if characters else "  (none defined)"
-
-    # Adjacent-scene context is for *narrative* continuity only — the LLM
-    # uses it to write a description that fits the song's flow, but each
-    # scene is still a standalone shot.
-    prev_ctx = ""
-    if previous_scene or previous_image_prompt:
-        prev_ctx = "PREVIOUS scene (for story flow only — not for frame-matching):\n"
-        if previous_scene:
-            prev_ctx += f"  Description: {previous_scene}\n"
-        if previous_image_prompt:
-            prev_ctx += f"  Their image_prompt: {previous_image_prompt}\n"
-        prev_ctx += "\n"
-
-    next_ctx = ""
-    if next_scene or next_image_prompt:
-        next_ctx = "NEXT scene (for story flow only — not for frame-matching):\n"
-        if next_scene:
-            next_ctx += f"  Description: {next_scene}\n"
-        if next_image_prompt:
-            next_ctx += f"  Their image_prompt: {next_image_prompt}\n"
-        next_ctx += "\n"
-
-    dur = f"Scene duration: {duration_seconds:.1f}s — pace the action to fit\n\n" if duration_seconds else ""
-
-    # The project's narrative seed (if any). Placed FIRST so the LLM treats
-    # it as the over-arching story anchor before the neighbor-context blocks.
-    seed_ctx = ""
-    if story_seed and story_seed.strip():
-        seed_ctx = (
-            f"PROJECT STORY DIRECTION (anchor this scene's mood and intent to this overall narrative):\n"
-            f"  {story_seed.strip()}\n\n"
-        )
-
-    prompt = f"""{seed_ctx}{prev_ctx}{next_ctx}{dur}Project style: {style or "cinematic music video"}
-
-Cast (use these names verbatim when characters are on screen):
-{char_text}
-
-Lyrics in this scene: "{lyrics}"
-Scene description: {description}
-
-How rendering works:
-- image_prompt → still image. The OPENING frame of this scene's video clip.
-- video_prompt → video clip that starts on that still and plays out the motion within ONE self-contained shot.
-- Adjacent scenes are joined by hard cuts. Don't try to bridge to the next scene's pose.
-
-REALITY CHECK — what the video model can actually render. Plan accordingly:
-✓ RELIABLE: gross body motion (walk, turn, run, sit, kneel, fall, reach, lift, throw, push, point); head/gaze (turns head, looks at X, closes eyes); camera moves (pan, push-in, dolly, truck, crane, tilt); environment (rain, smoke, flicker, neon, wind); object interactions (picks up, opens, drops, lights).
-✗ UNRELIABLE — AVOID: internal/emotional states ("longing", "remembers", "introspective"); micro-expressions ("subtle smile", "tear forms"); narrative abstractions ("the past haunts her"); sub-second gestures. The model can only render what a CAMERA WOULD SEE.
-
-OUTPUT FORMAT — both prompts MUST use this tagged structure:
-
-  [STYLE]
-  <COMPACT distillation of the project style — comma-separated cue list, 1–3 short lines, ~30 words max. NEVER copy the project style prose verbatim. Extract just the essential visual cues (film stock, palette, lens, lighting, grain, references). Per-scene tweaks only when genuinely warranted.>
-
-  [SCENE]
-  <ONE observable moment / ONE observable action. Camera framing + characters (by name) + setting + simple action verb. The bulk of the prompt content belongs here.>
-
-If this clip genuinely needs TWO distinct beats (e.g. character walks in, then opens a door), use [SCENE 1] and [SCENE 2] inside the video_prompt. Use sparingly — most scenes are one shot, one action.
-
-[STYLE] distillation — bad vs good:
-  ✗ BAD (drowns the scene): "The visual style is defined by a high-contrast 'Electric Noir' aesthetic, featuring a triadic color palette of neon cobalt, acid magenta, and hazardous sulfur-yellow set against deep, crushed-black shadows. Lighting is characterized by harsh, low-key silhouettes with ultra-bright colored rim lighting and frequent volumetric god-rays..."
-  ✓ GOOD (compact cues): "Cyberpunk noir, anamorphic lens with blue streaks, neon cobalt + acid magenta + sulfur yellow on crushed blacks, volumetric god-rays through haze, 35mm grain."
-
-image_prompt — the OPENING FRAME as a held pose (no motion):
-- Set up the pose so the video_prompt's action can flow from it
-- Name characters by their cast name (never "she" / "the singer" / "he")
-- Specify framing, lens, depth of field, lighting (key/fill/rim, color temp, practicals)
-- Photorealistic / cinematic quality cues
-- Do NOT describe motion, blur, inner states, or micro-expressions
-
-video_prompt — the MOTION within this single shot:
-- Name the same characters by cast name
-- Use simple observable verbs only (walks, turns, looks, reaches, falls, opens, throws)
-- Camera movement + body action + environment shift, paced to {duration_seconds or "the scene's"}s
-- Resolve within the shot — don't try to land on the next scene's pose
-- NO emotional or internal descriptions — just what the camera sees
-
-CRITICAL — image_prompt and video_prompt MUST AGREE.
-The image is rendered first and becomes the literal first_frame of the
-video. Contradictions get rendered as visible glitches (model either
-ignores half the video_prompt or morphs jarringly between the two).
-
-Verify these match between the two prompts before you emit:
-- Setting / location / architecture: same.
-- Time of day + weather: same. Don't pair sunny image with rainy video.
-- Cast on screen: every character the video_prompt names doing
-  something must be present in the image_prompt's composition.
-- Wardrobe / hair / accessories: same details described in both.
-- Starting pose: image shows the pose the video's first action flows
-  FROM (not the pose at the end of the motion). "Video: walks toward
-  camera" → image: standing still, facing camera, in the starting
-  position. "Video: turns head and looks toward camera" → image:
-  head facing away (the pre-turn state).
-- Framing: image's framing matches the video's STARTING framing. If
-  video opens wide then dollies in, image is wide.
-- Props the video interacts with (gun, glass, cigarette, photograph)
-  must be visible in the image.
-
-Example output (single-beat scene):
-{{
-  "image_prompt": "[STYLE]\\n1990s 35mm cross-processed film, deep cyan shadows, magenta neon practicals, heavy grain, photorealistic 8K.\\n\\n[SCENE]\\nWide shot: Lena (auburn hair, black leather jacket) stands at the rooftop ledge frame-left, facing the city. Golden-hour rim light from camera right. Shallow depth of field.",
-  "video_prompt": "[STYLE]\\n1990s 35mm cross-processed, magenta neon, photorealistic.\\n\\n[SCENE]\\nLena turns her head and looks toward camera. The camera dollies forward two feet. Rain falls in slow motion."
-}}
-
-Return JSON:
-{{
-  "video_prompt": "...",
-  "image_prompt": "..."
-}}"""
-
+    context = {
+        "user_video_brief": story_seed or "",
+        "current_scene": {
+            "number": scene_order,
+            "total_scenes": total_scenes,
+            "description": description,
+            "duration_seconds": duration_seconds,
+        },
+        "project_style": style or "cinematic music video",
+        "scene_image_role": scene_image_role,
+        "cast": characters,
+        "lyrics_during_scene": lyrics,
+        "previous_scene": {
+            "description": previous_scene,
+            "opening_prompt_context_only": previous_image_prompt,
+        },
+        "next_scene_reserved_for_later": {
+            "description": next_scene,
+            "opening_prompt_context_only": next_image_prompt,
+        },
+    }
+    prompt = (
+        "Expand ONLY the current scene's requested action and endpoint. Keep the "
+        "user's intended progression, even when the lyric describes something else. "
+        "The next scene is context for where this shot leads; do not perform its "
+        "action early. If an OPENING FRAME is attached, describe it faithfully in "
+        "image_prompt and begin video_prompt from that view. If a COMPOSITION "
+        "REFERENCE is attached, use it for visual coherence but do not claim its "
+        "pixels will be the first frame. With no scene image input, the video "
+        "model constructs the opening from the prompt and any identity references. "
+        "An attached ending image is a destination, never a replacement opening.\n\n"
+        + json.dumps(context, ensure_ascii=False, indent=2)
+        + '\n\nReturn JSON: {"image_prompt": "...", "video_prompt": "..."}'
+    )
     raw = await openrouter.chat(
-        messages=[{"role": "user", "content": prompt}],
+        messages=[
+            {"role": "system", "content": DIRECTOR_RULES},
+            {"role": "user", "content": _prompt_with_frames(
+                prompt, first_frame_path, target_end_frame_path, scene_image_role,
+            )},
+        ],
         model=llm_model,
         json_mode=True,
     )
-    # Surface JSON failures so callers can SKIP this scene rather than
-    # silently overwriting existing prompts with the bare description.
-    return parse_llm_json(raw, context="AI Expand")
+    return _validated_prompt_fields(raw, ("image_prompt", "video_prompt"), "AI Expand")
 
-
-# ---------------------------------------------------------------------------
-# Continuation prompt — vision-LLM call grounded on the previous scene's
-# actual last rendered frame
-# ---------------------------------------------------------------------------
 
 async def generate_continuation_prompts(
     last_frame_path: str,
@@ -1034,199 +821,128 @@ async def generate_continuation_prompts(
     prev_description: Optional[str] = None,
     prev_video_prompt: Optional[str] = None,
     this_description: Optional[str] = None,
-    # New: song-level context, mirroring what plan_scene_batch sees.
-    # Without these, the continuation LLM has almost no information about
-    # WHERE in the arc this scene sits or what emotional beat it should hit,
-    # so every chained scene ends up looking like "more of the previous one."
     theme_analysis: Optional[dict] = None,
     full_lyrics: Optional[str] = None,
-    # List of every prior scene's description, in order. Lets the LLM see
-    # the arc-so-far and avoid repeating beats/verbs already used. Each
-    # entry: {"order": int, "description": str, "video_prompt": str|None}.
     all_prev_scenes: Optional[list] = None,
-    # Where this scene sits in the song. 0.0 = first second, 1.0 = last
-    # second. Drives arc-position cues (early establishment / rising /
-    # climax / resolution).
     audio_position_pct: Optional[float] = None,
     total_scenes_estimate: Optional[int] = None,
     llm_model: str = "google/gemini-3-flash-preview",
+    scene_order: Optional[int] = None,
+    target_end_frame_path: Optional[str] = None,
+    scene_image_role: str = "first_frame",
 ) -> dict:
-    """Generate a video_prompt + image_prompt for a CHAINED scene, grounded
-    on the actual rendered last frame of the prior scene.
+    """Write a chained clip's motion using the previous final image's actual role.
 
-    Use case: the user enabled `chain_from_prev` on scene N+1 and hasn't
-    written its prompts yet. We want motion that flows naturally from where
-    the previous video ended — no teleporting, no sudden direction change,
-    no character mysteriously jumping locations. The vision-capable LLM
-    inspects the actual last frame (subject pose, framing, lighting, scene
-    contents) and writes prompts that continue that exact composition into
-    the next beat of the story.
-
-    Differs from `generate_scene_prompts` in two ways:
-    1. The previous scene's LAST FRAME (image) is passed alongside the text
-       prompt, so the LLM literally sees the handoff point — not just a
-       description of it.
-    2. `image_prompt` is written to match the LAST FRAME — same framing,
-       same character pose. (In a chained scene the first_frame is the
-       extracted last frame, not a freshly-rendered still, but we still
-       emit an image_prompt so the user can opt out of chaining later.)
-
-    Requires a vision-capable LLM. Gemini 3 Flash, Gemini 2.5 Pro,
-    Claude 3.5/4 Sonnet, GPT-4o, etc. all work. The chat completions API
-    handles multimodal content arrays the same way for any of them.
+    Repeated camera moves are valid when the brief asks for a continuous move.
+    Position in the song provides timing context, not an invented narrative arc.
+    A configured end frame is separately labeled and shown to the vision model.
+    Reference-only routes get visual guidance without an exact opening promise.
+    No image_prompt is returned: chained generation reuses the existing image.
     """
-    from app.services.openrouter import _data_url_from_path
-
-    char_text = "\n".join(f"  - {c['name']}: {c['description']}" for c in characters) if characters else "  (none defined)"
-
-    seed_ctx = ""
-    if story_seed and story_seed.strip():
-        seed_ctx = (
-            f"PROJECT STORY DIRECTION (the overall narrative arc for the whole video — each scene must advance this):\n"
-            f"  {story_seed.strip()}\n\n"
-        )
-
-    # Song-level theme analysis — same shape plan_scene_batch consumes.
-    # Theme/mood/visual_world/narrative are what tell the LLM what FEELING
-    # to build toward. Without these, continuation scenes drift into "more
-    # of the same" because the only mood cue is the prev scene itself.
-    theme_block = ""
-    if theme_analysis and isinstance(theme_analysis, dict):
-        theme_lines = []
-        for k_, label in [
-            ("theme", "Central theme"),
-            ("narrative", "Narrative summary (whole song's arc)"),
-            ("mood", "Emotional mood"),
-            ("visual_world", "Visual world"),
-            ("suggested_visual_style", "Suggested visual style"),
-        ]:
-            v = theme_analysis.get(k_)
-            if v and isinstance(v, str) and v.strip():
-                theme_lines.append(f"  {label}: {v.strip()}")
-        if theme_lines:
-            theme_block = "SONG-LEVEL CONTEXT (drives mood and emotional progression):\n" + "\n".join(theme_lines) + "\n\n"
-
-    # Full lyrics — gives the LLM the whole song's flow so it can decide
-    # what beat this scene should hit relative to the song's structure.
-    lyrics_full_block = ""
-    if full_lyrics and full_lyrics.strip():
-        capped = full_lyrics.strip()
-        if len(capped) > 3000:
-            capped = capped[:3000] + "\n[truncated]"
-        lyrics_full_block = f"FULL SONG LYRICS (for whole-song narrative awareness):\n```\n{capped}\n```\n\n"
-
-    # Narrative position — where in the song this scene sits. Without this
-    # the LLM treats every chained scene as "the next moment" with no sense
-    # of arc, so they all feel mid-tempo and similar. Bucket into stages
-    # so the LLM has a concrete arc cue: early / rising / climax / resolution.
-    position_block = ""
-    if audio_position_pct is not None:
-        pct = max(0.0, min(1.0, audio_position_pct))
-        if pct < 0.20:
-            stage = "OPENING — set the world, introduce, low-key energy. Plant the seed of what's about to happen."
-        elif pct < 0.45:
-            stage = "RISING ACTION — tension builds, stakes raise, motion becomes more deliberate. New element enters."
-        elif pct < 0.70:
-            stage = "MID-ACT — develop the emotional core. The character / world reveals more. Could include a reversal or shift."
-        elif pct < 0.88:
-            stage = "CLIMAX — peak energy and emotion. Biggest gesture, boldest camera, environment at most extreme."
-        else:
-            stage = "RESOLUTION — release tension, land the emotional payoff. Calmer or quietly intense; tie back to the opening."
-        scene_num_hint = ""
-        if total_scenes_estimate:
-            scene_num_hint = f" (roughly scene {int(round(pct * total_scenes_estimate))} of ~{total_scenes_estimate})"
-        position_block = (
-            f"NARRATIVE POSITION: this clip is at ~{int(pct * 100)}% through the song{scene_num_hint}.\n"
-            f"  Stage: {stage}\n\n"
-        )
-
-    # Arc-so-far summary — descriptions of all prior scenes, terse. This
-    # is what stops the LLM from re-using verbs/beats it already used.
-    arc_block = ""
-    if all_prev_scenes:
-        arc_lines = ["ARC SO FAR (every prior scene, in order — do NOT repeat their action verbs or main beat):"]
-        for s in all_prev_scenes[-8:]:  # last 8 max; full arc would balloon context
-            o = s.get("order")
-            d = (s.get("description") or "").strip()
-            if not d:
-                continue
-            arc_lines.append(f"  #{o}: {d[:160]}")
-        if len(arc_lines) > 1:
-            arc_block = "\n".join(arc_lines) + "\n\n"
-
-    prev_ctx = ""
-    if prev_description or prev_video_prompt:
-        prev_ctx = "IMMEDIATELY PREVIOUS scene (the clip whose FINAL frame is the attached image — visual handoff source):\n"
-        if prev_description:
-            prev_ctx += f"  Description: {prev_description}\n"
-        if prev_video_prompt:
-            # Trim heavily — including the full prev video_prompt tempts the
-            # LLM to copy-paste its [SCENE] block. We want it as a hint for
-            # cinematic vocabulary, not a template to mirror.
-            prev_ctx += f"  Motion that just happened: {prev_video_prompt[:300]}\n"
-        prev_ctx += "\n"
-
-    this_ctx = ""
-    if this_description and this_description.strip():
-        this_ctx = (
-            f"DRAFT DESCRIPTION for this scene (the user wrote this — keep its intent):\n"
-            f"  {this_description.strip()}\n\n"
-        )
-
-    text_prompt = f"""{seed_ctx}{theme_block}{position_block}{lyrics_full_block}{arc_block}{prev_ctx}{this_ctx}Write the next clip in a chained sequence. The attached image is the previous clip's exact last frame — this clip opens on it, pixel-accurate.
-
-Project style: {style or "cinematic music video"}
-Cast: {char_text}
-Lyrics during this clip: "{lyrics}"
-Duration: {duration_seconds:.1f}s
-
-KEEP THE PROMPT SHORT. Video models (Seedance / Kling / Veo) do worse with long, detailed, multi-clause prompts. Aim for ~30-50 words total in [STYLE]+[SCENE]. One subject. One action. One camera intent. One environmental cue. No multi-beat scenes. No literary language.
-
-What MUST stay the same (handoff continuity):
-- Character position / facing / framing at the START matches the attached image.
-- Same setting, same lighting, same time of day.
-
-What MUST change (story evolution):
-- Use the lyrics literally — they drive the action.
-- Use the NARRATIVE POSITION cue above for emotional pitch (opening = quiet, climax = bold).
-- DON'T repeat the previous clip's verbs or camera move (anti-repetition: check ARC SO FAR).
-- Something visible changes between start and end: character moves OR camera moves OR environment shifts. Just ONE of those, not all three.
-
-Only render what a camera can see — observable verbs (walks, turns, looks, reaches, kneels, drops, opens, runs). No internal states, no micro-expressions, no narrative abstractions.
-
-OUTPUT FORMAT — strict.
-
-  [STYLE]
-  <≤15 words. Comma-separated visual cues only. Match the previous clip's style — same film stock, palette, lens, grain.>
-
-  [SCENE]
-  <ONE short sentence, ≤30 words. Subject (by cast name) + action verb + brief setting carry-over + ONE camera move. Nothing else.>
-
-Examples of well-sized [SCENE] lines:
-  "Elias turns from the rooftop ledge and walks toward camera as rain hardens."
-  "Lena kneels in the alley and lifts the fallen photograph, camera dollying in slowly."
-  "The neon sign flickers off behind Mara as she pushes through the smoke."
-
-Do NOT output an `image_prompt` — this scene is chained, the first frame is the attached image. Any image_prompt would be ignored.
-
-description — ONE sentence, plain English, ≤120 chars, describes the beat (what changes). Goes in the scene row header.
-
-Return JSON with EXACTLY two fields:
-{{
-  "video_prompt": "...",
-  "description": "..."
-}}"""
-
-    # Multimodal content array — text + image. OpenRouter forwards this
-    # straight to the underlying model's vision endpoint.
-    content = [
-        {"type": "text", "text": text_prompt},
-        {"type": "image_url", "image_url": {"url": _data_url_from_path(last_frame_path)}},
-    ]
-
+    prior = all_prev_scenes or []
+    if scene_order is None and prior:
+        orders = [s.get("order") for s in prior if isinstance(s.get("order"), int)]
+        scene_order = max(orders) + 1 if orders else None
+    position = None
+    if audio_position_pct is not None and math.isfinite(audio_position_pct):
+        position = round(max(0.0, min(1.0, audio_position_pct)) * 100, 1)
+    context = {
+        "user_video_brief": story_seed or "",
+        "current_scene": {
+            "number": scene_order,
+            "estimated_total_scenes": total_scenes_estimate,
+            "description": this_description or "",
+            "duration_seconds": duration_seconds,
+            "song_position_percent_context_only": position,
+        },
+        "project_style": style or "cinematic music video",
+        "scene_image_role": scene_image_role,
+        "cast": characters,
+        "previous_scene": {
+            "description": prev_description,
+            "motion_that_just_happened": prev_video_prompt,
+        },
+        "progression_so_far": [
+            {"number": s.get("order"), "description": s.get("description", "")}
+            for s in prior
+        ],
+        "lyrics_during_scene": lyrics,
+        "song_analysis_context_only": theme_analysis or {},
+        "full_lyrics_context_only": (full_lyrics or "")[:4000],
+    }
+    image_guidance = (
+        "The OPENING FRAME is the previous video's actual final frame and will "
+        "be used as this clip's first frame. Preserve its framing, subject scale, "
+        "identity, lighting and geometry at the start. "
+        if scene_image_role == "first_frame" else
+        "The COMPOSITION REFERENCE is the previous video's final image. The "
+        "selected route uses it only as visual guidance and constructs its own "
+        "opening. Request consistent subject scale, identity, lighting and layout "
+        "but do not promise an exact first frame or a seamless join. "
+    )
+    prompt = (
+        "Write ONLY this scene's next motion. " + image_guidance
+        + "Continue the requested camera direction without a cut, reset "
+        "or reverse zoom. A camera-only shot is valid. Do not add another action "
+        "merely for variety. Reach the current scene's destination over its full "
+        "duration; reserve the next scale or narrative beat for the next scene. "
+        "If a TARGET END FRAME is attached, describe a coherent transition to it, "
+        "matching its final framing and identity. Do not copy that view into the "
+        "opening. A still shows composition, not velocity: derive movement from "
+        "the brief and previous motion text, not guesses from the still.\n\n"
+        + json.dumps(context, ensure_ascii=False, indent=2)
+        + '\n\nReturn JSON with exactly two fields: '
+        '{"video_prompt": "[STYLE]\\n...\\n\\n[SCENE]\\n...", '
+        '"description": "One sentence describing this scene, at most 120 characters."}. '
+        "Do not return an image_prompt."
+    )
     raw = await openrouter.chat(
-        messages=[{"role": "user", "content": content}],
+        messages=[
+            {"role": "system", "content": DIRECTOR_RULES},
+            {"role": "user", "content": _prompt_with_frames(
+                prompt, last_frame_path, target_end_frame_path, scene_image_role,
+            )},
+        ],
         model=llm_model,
         json_mode=True,
     )
-    return parse_llm_json(raw, context="Continuation prompt")
+    return _validated_prompt_fields(raw, ("video_prompt", "description"), "Continuation prompt")
+
+
+def _prompt_with_frames(
+    prompt: str,
+    first_frame_path: Optional[str],
+    target_end_frame_path: Optional[str],
+    scene_image_role: str = "first_frame",
+) -> str | list[dict]:
+    """Label image roles explicitly; never treat an end anchor as an identity ref."""
+    from app.services.openrouter import _data_url_from_path
+
+    if scene_image_role == "none":
+        first_frame_path = None
+    if not first_frame_path and not target_end_frame_path:
+        return prompt
+    content = [{"type": "text", "text": prompt}]
+    for label, path in (
+        (("OPENING FRAME — start from this exact composition." if scene_image_role == "first_frame"
+          else "COMPOSITION REFERENCE — visual guidance only, not a fixed first frame."), first_frame_path),
+        ("TARGET END FRAME — finish here; this is not the opening frame.", target_end_frame_path),
+    ):
+        if path:
+            content.extend([
+                {"type": "text", "text": label},
+                {"type": "image_url", "image_url": {"url": _data_url_from_path(path)}},
+            ])
+    return content
+
+
+def _validated_prompt_fields(raw: str, fields: tuple[str, ...], context: str) -> dict:
+    """Reject incomplete/wrong-type output before any prompt version is saved."""
+    try:
+        result = parse_llm_json(raw, context=context)
+    except ValueError as exc:
+        raise PromptValidationError(str(exc)) from exc
+    for field in fields:
+        if not isinstance(result.get(field), str) or not result[field].strip():
+            raise PromptValidationError(f"{context} returned an empty or invalid {field}; existing prompts were preserved.")
+    return {field: result[field].strip() for field in fields}

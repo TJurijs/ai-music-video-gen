@@ -30,6 +30,9 @@ def _aliases() -> list[tuple[str, str]]:
                       model.get("fal_audio_model_id"), model.get("fal_r2v_model_id")):
             if value:
                 aliases.append((str(value).casefold(), key))
+        # Provider-qualified names must not steal legacy OpenRouter history.
+        if model.get("fal_kling_mode"):
+            continue
         # UI qualifiers were added after some billing labels were stored.
         name = re.sub(r"\s*\([^)]*\)\s*$", "", model.get("name", ""))
         if name:
@@ -69,6 +72,7 @@ def _error_evidence(error: str | None) -> tuple[bool, bool, bool]:
     message = (error or "").casefold()
     policy = (
         "inputimagesensitivecontentdetected" in message
+        or "output content is suspected to include real human faces" in message
         or bool(re.search(r'"type"\s*:\s*"content_policy_violation"', message))
         or message.startswith("image content filter refused:")
     )

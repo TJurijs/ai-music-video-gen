@@ -14,7 +14,13 @@ class Project(SQLModel, table=True):
     # original plan was anchored to. Survives refreshes / re-opens.
     story_seed: Optional[str] = None
     target_scene_duration: Optional[int] = None
+    scene_length_mode: str = "adaptive"
+    scene_timing_plan_json: Optional[str] = None
+    scene_plan_token: Optional[str] = None
+    scene_plan_claim: Optional[str] = None
     default_image_model: str = "gemini-3.1-flash-image"
+    default_video_model: str = "kling-v3.0-pro"
+    default_video_resolution: str = "720p"
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -122,6 +128,7 @@ class Scene(SQLModel, table=True):
     video_model: str = Field(default="kling-v3.0-pro")
     image_model: str = Field(default="gemini-3.1-flash-image")
     image_model_override: bool = False
+    video_model_override: bool = False
     resolution: str = Field(default="720p")  # 720p / 1080p / 4K — must be supported by chosen video_model
     align_to_beats: bool = Field(default=True)
     prompts_expanded: bool = Field(default=False)  # True once a prompt has been generated (planner or wand)
@@ -132,6 +139,8 @@ class Scene(SQLModel, table=True):
     # plus the song slice. Preflight is authoritative for route constraints.
     # No effect on models without `supports_audio_input`.
     audio_sync_enabled: bool = Field(default=False)
+    target_end_frame_path: Optional[str] = None
+    target_end_frame_source_scene_id: Optional[int] = None
 
     # OpenRouter exposes exact frame conditioning and character-reference
     # conditioning as separate modes. If both payload fields are sent,
@@ -139,6 +148,9 @@ class Scene(SQLModel, table=True):
     # choice so refs-capable models (Seedance/Wan) can genuinely use either.
     # Values: "frame" | "character".
     video_reference_mode: str = Field(default="frame")
+    # Explicit image-based fal Kling Elements; selected portrait versions stay
+    # pinned when the character's active portrait changes.
+    kling_elements_json: Optional[str] = None
 
     # Scene chaining (opt-in, off by default).
     # When `chain_from_prev` is True, this scene's video generation uses the

@@ -1,5 +1,56 @@
 # Model catalog review — 2026-09-25
 
+## fal Kling routes — 20 October 2026
+
+Four distinct catalog keys keep existing OpenRouter choices and history intact:
+
+| App key | fal queue endpoint | Fixed tier | Silent USD/min equivalent |
+| --- | --- | --- | --- |
+| kling-v3-standard-fal | fal-ai/kling-video/v3/standard/image-to-video | 720p | 5.04 |
+| kling-v3-pro-fal | fal-ai/kling-video/v3/pro/image-to-video | 1080p | 6.72 |
+| kling-o3-standard-fal | fal-ai/kling-video/o3/standard/reference-to-video | 720p | 5.04 |
+| kling-o3-pro-fal | fal-ai/kling-video/o3/pro/reference-to-video | 1080p | 6.72 |
+
+Connected app combination: exact first frame, optional target last frame, and
+0–3 explicitly selected image Elements; 3–15 whole seconds. Each Element uses
+a frontal portrait version plus 1–3 distinct additional portrait versions of
+that same character/object. Selections stay pinned when active portraits change.
+O3 supports entering characters; V3 binding is intended for subjects visible
+in supplied frames. No standalone reference-only mode, loose O3 image refs,
+video Elements, generated sound or uploaded audio reference is connected.
+The original song is used in preview and assembly. Fixed output tier is selected
+through Standard/Pro; no unsupported resolution parameter is submitted.
+
+The exact prompt, reference URLs, model, price and provider queue URLs are saved
+before polling. Recovery never rebuilds the request from current scene settings.
+An unconfirmed submission is held for provider-history reconciliation rather
+than automatically posted again. Contract and recovery tests are offline;
+no paid Kling render was started during this change.
+
+Sources: [V3 Standard schema](https://fal.ai/models/fal-ai/kling-video/v3/standard/image-to-video/api),
+[V3 Pro schema and pricing](https://fal.ai/models/fal-ai/kling-video/v3/pro/image-to-video),
+[O3 Standard schema](https://fal.ai/models/fal-ai/kling-video/o3/standard/reference-to-video/api),
+[O3 Pro pricing](https://fal.ai/models/fal-ai/kling-video/o3/pro/reference-to-video),
+[Kling Element limits](https://kling.ai/quickstart/klingai-element-library-3-user-guide).
+
+The header comparison now shows one row per model with a connected-mode selector.
+First/last frame, character and audio filters are ANDed within a single route;
+provider, resolution, clip length, displayed USD/min ceiling, usage and moderation
+history are filterable. Expanded rows retain details. This supersedes the
+older statement below that only Wan 3.0 connects end targets.
+
+## Connected input modes — 19 October 2026
+
+`/api/models` now includes `routes`: one entry per connected frame, character-reference, or song-reference mode. The UI uses this contract for actual provider, first/end frames, separate image references, reference-count limits, duration, resolution, aspect, and incompatible combinations. Provider-level flags remain historical metadata and must not be treated as usable inputs on every route.
+
+Only **Wan 3.0 / OpenRouter / frame mode** currently connects target end frames in the application. A first frame and optional end target cannot be combined with character-reference mode or song-reference mode. Targets guide generation; they do not guarantee a pixel-perfect rendered ending. This supersedes the older September end-frame notes below.
+
+Known total image-reference limits: Seedance fal song mode **9**, Wan 3 fal song mode **10**, and HeyGen reference modes **9**. Song mode includes the scene image within that total. The application sends **one song segment**, regardless of larger upstream audio-file limits. Wan 2.7 and LTX song modes send **one first frame** and no separate portraits. Standard OpenRouter portrait-count limits are **unverified**: the public catalog does not publish them, so the UI must not claim an unlimited count. Seedance overflow now stops before paid work instead of silently discarding excess portraits.
+
+Read-only schema checks found that Seedance 2.0 and 2.0 Fast on fal support `21:9, 16:9, 4:3, 1:1, 3:4, 9:16`, but not OpenRouter's `9:21`. Their `audio_aspects` now reflect that distinction. Unsupported audio-mode quality and aspect selections require an explicit correction before generation.
+
+Sources checked without generation: [OpenRouter public catalog](https://openrouter.ai/api/v1/videos/models), [Seedance 2.0 fal schema](https://fal.ai/models/bytedance/seedance-2.0/reference-to-video/api), [Seedance 2.0 Fast fal schema](https://fal.ai/models/bytedance/seedance-2.0/fast/reference-to-video/api), [Wan 3.0 fal schema](https://fal.ai/models/alibaba/wan-3.0/reference-to-video/api). HeyGen's nine-image cap is the existing app-enforced limit. No new claim about live rendering quality is made.
+
 ## Wan 3 audio-reference connection — 25 September 2026
 
 Wan 3 keeps two distinct routes: OpenRouter `alibaba/wan-3.0` for standard 2–30s video, and fal `alibaba/wan-3.0/reference-to-video` for the app's 2–15s song audio-reference mode. The fal provider permits longer output, but its reference audio is limited to 15 seconds total. The app limits this mode to complete scene-sized audio; it never quietly truncates a longer song segment.

@@ -65,9 +65,9 @@ export default function StepCharactersCell({
 
   return (
     <div className="space-y-3 pt-4">
-      <p className="text-xs text-zinc-500">
-        Add a character with a reference image and we'll keep it consistent across all scenes.
-        Same image model is used for scene generation so identity is preserved.
+      <p className="text-xs leading-relaxed text-zinc-400">
+        Add a description and a portrait for each character. Portraits guide still generation and supported video-reference modes.
+        Frame-only modes take appearance from the scene image. New portraits use your project image default unless you choose an override below.
       </p>
 
 
@@ -78,6 +78,7 @@ export default function StepCharactersCell({
               key={c.id}
               character={c}
               projectId={project.id}
+              defaultImageModel={project.default_image_model}
               onDelete={() => remove.mutate(c.id)}
               onRefresh={refresh}
               onPreview={(src) => setPreview({ src, caption: `${c.name} — ${c.description.slice(0, 100)}…` })}
@@ -97,7 +98,7 @@ export default function StepCharactersCell({
             <Wand2 className="w-3 h-3" /> AI Character Suggestions
           </div>
           <p className="text-[10px] text-zinc-500">
-            Claude reads the song's theme + your visual style and pre-fills detailed
+            AI reads the song's theme and your visual style, then suggests
             descriptions. You then generate portraits one by one.
           </p>
           <div>
@@ -195,10 +196,11 @@ export default function StepCharactersCell({
 }
 
 function CharacterRow({
-  character, projectId, onDelete, onRefresh, onPreview,
+  character, projectId, defaultImageModel, onDelete, onRefresh, onPreview,
 }: {
   character: Character;
   projectId: number;
+  defaultImageModel?: string;
   onDelete: () => void;
   onRefresh: () => void;
   onPreview: (src: string) => void;
@@ -207,7 +209,11 @@ function CharacterRow({
   const { data: models, error: modelError, refetch: reloadModels } = useQuery({ queryKey: ["models"], queryFn: api.models.list });
   const portraitModels = Object.entries(models?.image || {}).filter(([, model]) => model.available !== false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const [imageModel, setImageModel] = useState<string>("gemini-3.1-flash-image");
+  // This selects the next portrait only. The active portrait and its recorded
+  // generating model remain unchanged when the project default changes.
+  const [imageModelChoice, setImageModelChoice] = useState<string>("default");
+  const imageModel = imageModelChoice === "default" ? defaultImageModel || "" : imageModelChoice;
+  const selectedImageModel = models?.image[imageModel];
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({
     name: character.name,
@@ -382,33 +388,44 @@ function CharacterRow({
           </>
         )}
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="mb-2 space-y-1.5">
+          <label className="block text-xs text-zinc-400" htmlFor={`portrait-model-${character.id}`}>Image model for the next portrait</label>
           <select
+            id={`portrait-model-${character.id}`}
             aria-label={`Portrait model for ${character.name}`}
-            value={imageModel}
-            onChange={(event) => setImageModel(event.target.value)}
+            value={imageModelChoice}
+            onChange={(event) => setImageModelChoice(event.target.value)}
             disabled={isWorking || !models}
-            className="max-w-full rounded-md border border-white/10 bg-surface-3 px-2 py-1 text-[10px] text-zinc-300 disabled:opacity-40"
+            className="w-full max-w-md rounded-lg border border-white/15 bg-surface-3 px-3 py-2 text-xs text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-40"
           >
-            {!models && <option value={imageModel}>Loading image models…</option>}
+            <option value="default">{!models ? "Loading image models…" : `Project default · ${models.image[defaultImageModel || ""]?.name || defaultImageModel || "not configured"}`}</option>
+            {imageModelChoice !== "default" && !portraitModels.some(([key]) => key === imageModelChoice) && <option value={imageModelChoice}>{selectedImageModel?.name || imageModelChoice} · unavailable</option>}
             {portraitModels.map(([key, model]) => <option key={key} value={key}>{model.name} · ~${model.price_per_image.toFixed(2)}/image</option>)}
           </select>
-          {modelError && <button onClick={() => reloadModels()} className="text-[10px] text-amber-300 underline">Reload image models</button>}
+          <p className="text-[11px] leading-relaxed text-zinc-400">
+            {imageModelChoice === "default" ? "Uses project default" : "Character override for the next portrait"}
+            {selectedImageModel && <> · OpenRouter · estimated ${selectedImageModel.price_per_image.toFixed(2)} / image</>}
+          </p>
+          {models && (!selectedImageModel || selectedImageModel.available === false) && <p className="text-[11px] text-amber-300">{selectedImageModel?.unavailable_reason || "Choose an available image model before generating a portrait."}</p>}
+          {modelError && <button onClick={() => reloadModels()} className="text-xs text-amber-300 underline">Reload image models</button>}
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
 
           <input
             ref={fileRef}
             type="file"
             accept="image/jpeg,image/png,image/webp"
             className="hidden"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); }}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }}
           />
           <button
             onClick={() => fileRef.current?.click()}
             disabled={isWorking}
-            className="text-[10px] flex items-center gap-1 px-2 py-1 bg-surface-3 hover:bg-surface text-zinc-300 rounded-md transition-colors disabled:opacity-40"
+            className="text-xs flex items-center gap-1.5 px-3 py-2 bg-surface-3 hover:bg-surface text-zinc-300 rounded-lg transition-colors disabled:opacity-40"
           >
             <Upload className="w-2.5 h-2.5" />
-            {hasImage ? "Replace" : "Upload"}
+            {hasImage ? "Upload portrait version" : "Upload portrait"}
           </button>
           {portraits.length > 1 && (
             <button
@@ -426,16 +443,18 @@ function CharacterRow({
           )}
           <button
             onClick={() => generate.mutate()}
-            disabled={isWorking || !portraitModels.some(([key]) => key === imageModel)}
-            className="text-[10px] flex items-center gap-1 px-2 py-1 bg-accent/20 hover:bg-accent/30 text-accent border border-accent/30 rounded-md transition-colors disabled:opacity-40"
+            disabled={isWorking || isEditing || !portraitModels.some(([key]) => key === imageModel)}
+            className="text-xs flex items-center gap-1.5 px-3 py-2 bg-accent/20 hover:bg-accent/30 text-accent border border-accent/30 rounded-lg transition-colors disabled:opacity-40"
             title={hasImage
               ? `Add another variant via ${models?.image[imageModel]?.name || imageModel} — keeps prior portraits, you pick which is active`
               : `Generate first portrait via ${models?.image[imageModel]?.name || imageModel}`}
           >
             <Sparkles className="w-2.5 h-2.5" />
-            {hasImage ? "+ Variant" : "Generate"}
+            {hasImage ? "Generate portrait version" : "Generate portrait"}
           </button>
         </div>
+        {isEditing && <p className="mt-2 text-[11px] text-zinc-400">Save or cancel the description before generating a portrait.</p>}
+        {(generate.error || upload.error) && <p role="alert" className="mt-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-300">{(generate.error || upload.error)?.message}</p>}
 
         {/* Progress / status banner */}
         {isGenerating && (

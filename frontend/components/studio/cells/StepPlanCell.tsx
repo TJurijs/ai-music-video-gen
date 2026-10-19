@@ -7,13 +7,19 @@ import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project, Song, Scene } from "@/lib/types";
 import ModelTag from "../ModelTag";
 import { mostCommon } from "./generate/shared";
+import { usesSongAudio, videoDurations, videoProvider, videoProviderLabel, videoResolutions } from "@/lib/videoModels";
 
 export default function StepPlanCell({
   project, song, scenes,
 }: { project: Project; song?: Song; scenes: Scene[] }) {
+  const savedTiming = (() => { try { return JSON.parse(project.scene_timing_plan_json || "null"); } catch { return null; } })();
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [planOpts, setPlanOpts] = useState({
+    video_model: project.default_video_model || "kling-v3.0-pro",
+    resolution: project.default_video_resolution || "720p",
+    audio_sync: !!savedTiming?.audio_sync_enabled,
+    timing_mode: (scenes.length ? project.scene_length_mode || "fixed" : "adaptive") as "fixed" | "adaptive",
     duration: project.target_scene_duration ?? (Number(mostCommon(scenes.map((scene) => String(Math.round(scene.audio_end - scene.audio_start))))) || 8),
     // Single LLM model used for both the batch generator and per-scene
     // re-expand. The two used to be configurable separately back when
@@ -23,21 +29,44 @@ export default function StepPlanCell({
     // Seed hydrates from the persisted project value so a refresh, a fresh
     // browser session, or another collaborator opening the project sees the
     // same narrative direction the last auto-plan ran with.
-    story_seed: project.story_seed || "",
+    story_seed: project.story_seed ?? project.description ?? "",
   });
   // If the project's stored seed changes after mount (e.g. a backend write
   // landed via auto-plan), bring the editable textarea in sync — but only
   // when the user hasn't started typing a new seed locally.
+  const savedBrief = project.story_seed ?? project.description ?? "";
+  const previousBrief = useRef(savedBrief);
   useEffect(() => {
-    setPlanOpts((opts) => {
-      if (opts.story_seed.trim()) return opts;  // user has unsaved text — don't clobber
-      return { ...opts, story_seed: project.story_seed || "" };
-    });
-  }, [project.story_seed]);
+    setPlanOpts(opts => opts.story_seed === previousBrief.current ? { ...opts, story_seed: savedBrief } : opts);
+    previousBrief.current = savedBrief;
+  }, [savedBrief]);
   const [expandedScene, setExpandedScene] = useState<number | null>(null);
 
   const { data: models } = useQuery({ queryKey: ["models"], queryFn: api.models.list });
   const refresh = () => qc.invalidateQueries({ queryKey: ["project", project.id] });
+  const saveBrief = useMutation({
+    mutationFn: () => api.projects.update(project.id, { story_seed: planOpts.story_seed.trim() }),
+    onSuccess: refresh,
+  });
+  const briefDirty = planOpts.story_seed.trim() !== savedBrief.trim();
+  const planningVideo = models?.video[planOpts.video_model];
+  const planningAudio = usesSongAudio(planningVideo, planOpts.audio_sync);
+  const planningLengths = planningVideo ? videoDurations(planningVideo, planningAudio) : [];
+  const planningQualities = planningVideo ? videoResolutions(planningVideo, planningAudio) : [];
+  const planningLengthLabel = planningLengths.length && planningLengths.length === Math.max(...planningLengths) - Math.min(...planningLengths) + 1
+    ? `${Math.min(...planningLengths)}–${Math.max(...planningLengths)}s` : planningLengths.map(value => `${value}s`).join(", ");
+  const planSettingsInvalid = !planningVideo || planningVideo.available === false || !planningQualities.includes(planOpts.resolution)
+    || planOpts.timing_mode === "fixed" && !planningLengths.includes(planOpts.duration);
+  const chooseVideo = (key: string) => {
+    const model = models?.video[key];
+    if (!model) return;
+    const audio = usesSongAudio(model, planOpts.audio_sync);
+    const qualities = videoResolutions(model, audio), lengths = videoDurations(model, audio);
+    setPlanOpts(opts => ({ ...opts, video_model: key, audio_sync: audio,
+      resolution: qualities.includes(opts.resolution) ? opts.resolution : qualities[0],
+      duration: lengths.includes(opts.duration) ? opts.duration : lengths.reduce((best, value) => Math.abs(value - opts.duration) < Math.abs(best - opts.duration) ? value : best, lengths[0]),
+    }));
+  };
 
   // Single LLM identifier used for both the batch generator and per-scene
   // re-expand. Resolves the user's preference to OpenRouter's full model_id.
@@ -85,6 +114,7 @@ export default function StepPlanCell({
     setGenSoFar(0);
     genCancelRef.current = false;
     let start = startFrom;
+    const planToken = startFrom > 0 ? project.scene_plan_token || crypto.randomUUID() : crypto.randomUUID();
     // One-batch mode uses batch_size=1 so we get exactly the scene we want
     // (no accidentally over-planning). Full-song mode uses BATCH_SIZE (3).
     const callBatchSize = oneBatch ? 1 : BATCH_SIZE;
@@ -93,10 +123,15 @@ export default function StepPlanCell({
     // Submit each batch once and refresh saved scenes before explicit recovery.
     const callBatch = (startIdx: number) => api.scenes.generateBatch({
       project_id: project.id,
+      timing_mode: planOpts.timing_mode,
+      video_model: planOpts.video_model,
+      resolution: planOpts.resolution,
+      audio_sync_enabled: planningAudio,
+      plan_token: planToken,
       song_id: song!.id,
       target_scene_duration: planOpts.duration,
       llm_model: llmId,
-      story_seed: planOpts.story_seed.trim() || undefined,
+      story_seed: planOpts.story_seed.trim(),
       start_index: startIdx,
       batch_size: callBatchSize,
     });
@@ -146,11 +181,11 @@ export default function StepPlanCell({
   // Poll the project every 2s while the batch loop is running so per-scene
   // progress flips live in the UI.
   useEffect(() => {
-    if (!genRunning) return;
+    if (!genRunning && !project.scene_plan_claim) return;
     const iv = setInterval(refresh, 2000);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [genRunning]);
+  }, [genRunning, project.scene_plan_claim]);
 
   const addScene = useMutation({
     mutationFn: (data: any) => api.scenes.create(data),
@@ -176,59 +211,85 @@ export default function StepPlanCell({
       <div className="bg-surface-2 rounded-xl p-4">
         <div className="flex items-center gap-2 mb-3">
           <Wand2 className="w-4 h-4 text-accent" />
-          <h3 className="text-sm font-semibold">Auto-Plan with AI</h3>
+          <h3 className="text-base font-semibold">Video brief & scene plan</h3>
         </div>
         <p className="text-xs text-zinc-500 mb-2">
-          Your selected planning model reads the song, story seed and cast to create a scene-by-scene plan.
+          Describe the video you want. Your brief guides the story; the song supplies timing and mood.
         </p>
         <div className="text-[11px] text-zinc-400 mb-4 bg-surface-3 border border-white/5 rounded-md p-2.5 leading-relaxed">
-          <span className="text-accent font-medium">How it works:</span>{" "}
-          Scenes are generated in batches of {BATCH_SIZE} — each batch is a short LLM call that produces
-          fully-expanded image + video prompts. Every new batch sees the scenes already planned
-          (descriptions, image prompts, video prompts) so the visual vocabulary stays consistent
-          across the song. Scenes are joined by hard cuts at assembly — no per-scene frame anchoring.
-          Review scenes as each batch is saved. If the connection is interrupted, planning pauses so you can check saved work before continuing.
+          Include a numbered sequence when the order matters, the opening and ending, and whether shots cut or continue one camera move. For visual continuity, choose the previous clip’s final frame in a scene’s Settings & inputs.
         </div>
 
         <div className="mb-3">
           <label className="text-[10px] text-zinc-500 uppercase tracking-wide block mb-1">
-            Story seed <span className="text-zinc-600 normal-case">(optional — gives the AI a narrative to anchor on)</span>
+            Video description <span className="text-zinc-500 normal-case">· saved as the creative brief</span>
           </label>
           <textarea
-            rows={2}
-            placeholder="e.g. A wanderer journeys through a dying city, searching for a lost lover. Ends at a rooftop reunion at dawn."
+            rows={5}
+            disabled={genRunning || !!project.scene_plan_claim}
+            aria-label="Video description"
+            placeholder={"Describe the story, visual progression and camera movement.\nFor example: 1. eye to face; 2. face to body; 3. body to street. One continuous zoom out. Return to the eye only in the final scene."}
             value={planOpts.story_seed}
             onChange={(e) => setPlanOpts({ ...planOpts, story_seed: e.target.value })}
-            className="w-full bg-surface-3 border border-white/10 rounded-md px-2.5 py-2 text-xs text-white focus:outline-none focus:border-accent placeholder:text-zinc-600 resize-y"
+            className="w-full bg-surface-3 border border-white/10 rounded-lg px-3 py-3 text-sm leading-relaxed text-white focus:outline-none focus:border-accent placeholder:text-zinc-600 resize-y"
           />
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-zinc-400">Save the brief for future planning and prompt updates. Existing scenes change only when you edit or expand them.</p>
+            <button type="button" onClick={() => saveBrief.mutate()} disabled={!briefDirty || saveBrief.isPending || genRunning || !!project.scene_plan_claim} className="shrink-0 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs text-violet-200 disabled:opacity-40">{saveBrief.isPending ? "Saving…" : "Save brief"}</button>
+          </div>
+          {briefDirty && <p className="mt-2 text-xs text-amber-300">Unsaved brief. Save it before updating individual scene prompts.</p>}
+          {saveBrief.error && <p role="alert" className="mt-2 text-xs text-red-300">{saveBrief.error instanceof Error ? saveBrief.error.message : "Could not save the brief."}</p>}
+          {saveBrief.isSuccess && !briefDirty && <p role="status" className="mt-2 text-xs text-emerald-300">Creative brief saved.</p>}
         </div>
 
         <div className="mb-3">
-          <label className="text-[10px] text-zinc-500 uppercase tracking-wide block mb-1">
-            Scene Length (fixed)
-          </label>
+          <div className="mb-3 grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
+            <label className="text-xs text-zinc-400">Video model for planning<select aria-label="Video model for planning" disabled={genRunning || !!project.scene_plan_claim} value={planOpts.video_model} onChange={e => chooseVideo(e.target.value)} className="mt-1.5 w-full rounded-lg border border-white/10 bg-surface-3 px-3 py-2.5 text-xs text-zinc-200">
+              {!models?.video[planOpts.video_model] && <option value={planOpts.video_model}>{planOpts.video_model}</option>}
+              {models && Object.entries(models.video).map(([key, model]) => <option key={key} value={key} disabled={model.available === false}>{model.name}{model.name.includes("· fal") ? "" : ` · ${videoProviderLabel(videoProvider(model))}`}</option>)}
+            </select></label>
+            <label className="text-xs text-zinc-400">Video quality<select aria-label="Planning video quality" disabled={genRunning || !!project.scene_plan_claim} value={planOpts.resolution} onChange={e => setPlanOpts({ ...planOpts, resolution: e.target.value })} className="mt-1.5 w-full rounded-lg border border-white/10 bg-surface-3 px-3 py-2.5 text-xs text-zinc-200">
+              {!planningQualities.includes(planOpts.resolution) && <option value={planOpts.resolution}>{planOpts.resolution} · unavailable</option>}{planningQualities.map(q => <option key={q}>{q}</option>)}
+            </select></label>
+            <label className="text-xs text-zinc-400">Audio reference<select aria-label="Planning audio reference" value={planningAudio ? "on" : "off"} disabled={genRunning || !!project.scene_plan_claim || !planningVideo?.supports_audio_input || !!planningVideo.requires_audio_input} onChange={e => {
+              const audio = e.target.value === "on";
+              const qualities = videoResolutions(planningVideo!, audio), lengths = videoDurations(planningVideo!, audio);
+              setPlanOpts({ ...planOpts, audio_sync: audio, resolution: qualities.includes(planOpts.resolution) ? planOpts.resolution : qualities[0], duration: lengths.includes(planOpts.duration) ? planOpts.duration : lengths[0] });
+            }} className="mt-1.5 w-full rounded-lg border border-white/10 bg-surface-3 px-3 py-2.5 text-xs text-zinc-200"><option value="off">{planningVideo?.supports_audio_input ? "Off" : "Not supported"}</option>{planningVideo?.supports_audio_input && <option value="on">Use scene song segments</option>}</select></label>
+          </div>
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+            <label className="text-zinc-400">Scene timing<select aria-label="Scene timing mode" disabled={genRunning || !!project.scene_plan_claim} value={planOpts.timing_mode} onChange={e => setPlanOpts({ ...planOpts, timing_mode: e.target.value as "fixed" | "adaptive" })} className="ml-2 rounded-lg border border-white/10 bg-surface-3 px-3 py-2 text-zinc-200"><option value="adaptive">Variable · follow music & lyrics</option><option value="fixed">Fixed length</option></select></label>
+            <span className="text-zinc-500">Supported: {planningLengthLabel || "Loading model lengths…"}</span>
+          </div>
+          <label className="text-[10px] text-zinc-500 uppercase tracking-wide block mb-1">{planOpts.timing_mode === "adaptive" ? "Preferred scene pace · a guide, not a fixed length" : "Planned scene length"}</label>
           <div className="flex items-center gap-2">
-            <input
-              type="range" min={3} max={15} step={1}
-              disabled={genRunning}
+            <select
+              aria-label="Planned scene length"
+              disabled={genRunning || !!project.scene_plan_claim}
               value={planOpts.duration}
               onChange={(e) => setPlanOpts({ ...planOpts, duration: Number(e.target.value) })}
-              className="flex-1 accent-accent"
-            />
-            <span className="text-sm font-medium w-10 text-right">{planOpts.duration}s</span>
+              className="w-full rounded-lg border border-white/10 bg-surface-3 px-3 py-2.5 text-sm focus:border-accent focus:outline-none"
+            >
+              {!planningLengths.includes(planOpts.duration) && <option value={planOpts.duration}>{planOpts.duration}s · choose a compatible model per scene</option>}
+              {planningLengths.map(length => <option key={length} value={length}>{length} seconds</option>)}
+            </select>
           </div>
           <p className="mt-1 text-[10px] text-zinc-500">
-            Every clip is exactly {planOpts.duration}s. The final export trims the last clip at the song’s end.
+            {planOpts.timing_mode === "adaptive" ? "The planner chooses a supported duration for each scene using musical sections, lyric phrases and the visual action. The first batch saves the whole-song timing outline; later batches follow it." : `Plans ${planOpts.duration}s per scene. Each scene inherits the selected video model and quality.`} The final export trims any small closing tail at the song’s end.
           </p>
         </div>
+        <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">The selected video model and quality become generation defaults when the new plan is saved. You can override them per scene later. Compare available inputs in Models in the header.</p>
+        {models && planSettingsInvalid && <p role="status" className="mb-3 text-xs text-amber-300">Choose an available model and a supported quality{planOpts.timing_mode === "fixed" ? " and fixed length" : ""} before planning.</p>}
 
         {/* Single LLM picker — used for batch generation AND per-scene re-expand. */}
         <div className="bg-surface-3 rounded-lg px-2.5 py-1.5 mb-3">
           <div className="flex items-center gap-1.5 mb-1">
             <Cpu className="w-3 h-3 text-zinc-500" />
-            <span className="text-[10px] text-zinc-500">LLM (used for both batch generation and per-scene re-expand)</span>
+            <span className="text-xs text-zinc-400">Planning assistant · OpenRouter</span>
           </div>
           <select
+            aria-label="Planning assistant"
+            disabled={genRunning || !!project.scene_plan_claim}
             value={planOpts.plan_llm}
             onChange={(e) => setPlanOpts({ ...planOpts, plan_llm: e.target.value })}
             className="w-full bg-surface-2 border border-white/10 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-accent"
@@ -267,7 +328,7 @@ export default function StepPlanCell({
         <div className="flex gap-2">
           <button
             onClick={() => startReplacementPlan(false)}
-            disabled={genRunning}
+            disabled={genRunning || !!project.scene_plan_claim || planSettingsInvalid}
             className="flex-1 flex items-center justify-center gap-2 bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-medium py-2.5 rounded-lg transition-colors"
           >
             {genRunning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
@@ -281,7 +342,7 @@ export default function StepPlanCell({
           </button>
           <button
             onClick={() => startReplacementPlan(true)}
-            disabled={genRunning}
+            disabled={genRunning || !!project.scene_plan_claim || planSettingsInvalid}
             className="shrink-0 flex items-center justify-center gap-1.5 bg-surface-3 hover:bg-surface-2 disabled:opacity-50 text-zinc-200 text-xs font-medium px-3 py-2.5 rounded-lg border border-white/10 transition-colors"
             title={
               "Generate ONLY scene #1 (one short LLM call) so you can iterate " +
@@ -294,6 +355,7 @@ export default function StepPlanCell({
             Plan scene 1
           </button>
         </div>
+        {project.scene_length_mode === "adaptive" && savedTiming?.outline?.length > scenes.length && scenes.length > 0 && <button type="button" disabled={genRunning || !!project.scene_plan_claim || briefDirty || planSettingsInvalid || planOpts.timing_mode !== "adaptive" || savedTiming.video_model !== planOpts.video_model || savedTiming.resolution !== planOpts.resolution || savedTiming.audio_sync_enabled !== planningAudio || savedTiming.preferred_length !== planOpts.duration} onClick={() => runGenerateLoop({ startFrom: scenes.length })} className="mt-2 w-full rounded-lg border border-accent/40 px-3 py-2 text-xs text-violet-200 disabled:opacity-40">Continue saved plan · {savedTiming.outline.length - scenes.length} scenes remaining</button>}
         {genRunning && (
           <div className="mt-2">
             <div className="h-1.5 bg-surface-3 rounded-full overflow-hidden">

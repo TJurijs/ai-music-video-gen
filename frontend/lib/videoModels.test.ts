@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Scene, VideoModel } from "./types";
 import {
-  audioUsesFirstFrame, usesSongAudio, videoAspects, videoDurations,
+  audioUsesFirstFrame, endFrameSupport, usesSongAudio, videoAspects, videoDurations,
   videoProvider, videoProviderRoutes, videoRate, videoResolutions, videoSettingsForScene,
+  videoCapabilities, videoCapabilityRoutes,
 } from "./videoModels";
 
 const wan: VideoModel = {
@@ -124,5 +125,47 @@ describe("route-aware video model settings", () => {
     expect(videoProviderRoutes(ltx)).toEqual([{ provider: "fal", label: "fal · audio reference" }]);
     expect(videoProvider(ltx, false)).toBe("fal");
     expect(videoProviderRoutes({ ...wan3, supports_audio_input: false })).toHaveLength(1);
+  });
+
+  it("only includes connected end-frame routes in the current mode", () => {
+    const closingWan = { ...wan3, supports_last_frame: true };
+    expect(endFrameSupport(closingWan, false)).toBe("app");
+    expect(endFrameSupport(closingWan, true)).toBe("other-mode");
+    expect(endFrameSupport(wan, false)).toBe("provider");
+    expect(endFrameSupport({ ...closingWan, provider: "fal" })).toBe("provider");
+    expect(endFrameSupport({ ...closingWan, supports_last_frame: false })).toBe("none");
+    expect(endFrameSupport(ltx, true)).toBe("none");
+    expect(endFrameSupport(undefined)).toBe("none");
+    const candidates = [closingWan, wan, ltx];
+    expect(candidates.filter(model => endFrameSupport(model, false) === "app")).toEqual([closingWan]);
+    expect(candidates.filter(model => endFrameSupport(model, true) === "app")).toEqual([]);
+  });
+
+  it("describes each valid input combination rather than combining incompatible feature flags", () => {
+    const frame = videoCapabilities(wan3);
+    const character = videoCapabilities(wan3, false, "character");
+    const audio = videoCapabilities(wan3, true, "character");
+    expect(frame).toMatchObject({ provider: "openrouter", mode: "frame", firstFrame: true, lastFrame: true, characterReferences: false });
+    expect(character).toMatchObject({ mode: "character", firstFrame: false, lastFrame: false, characterReferences: true, maxReferenceImages: null });
+    expect(audio).toMatchObject({ provider: "fal", mode: "audio", firstFrame: false, lastFrame: false, imageReferences: true, maxReferenceImages: 10, maxAudioReferences: 1 });
+    expect(videoCapabilities(wan, true, "character")).toMatchObject({ mode: "audio", firstFrame: true, characterReferences: false, maxReferenceImages: 0 });
+    expect(videoCapabilityRoutes(ltx).map(route => route.mode)).toEqual(["audio"]);
+  });
+
+  it("takes connected route contracts as authority over broad upstream flags", () => {
+    const route = { ...videoCapabilities(wan3), lastFrame: false, durations: [5], resolutions: ["480p"], aspects: ["1:1"] };
+    const model = { ...wan3, routes: [route] };
+    expect(videoCapabilities(model)).toBe(route);
+    expect(videoDurations(model)).toEqual([5]);
+    expect(videoResolutions(model)).toEqual(["480p"]);
+    expect(videoAspects(model)).toEqual(["1:1"]);
+    expect(usesSongAudio(model, true)).toBe(false);
+    expect(videoProviderRoutes(model)).toEqual([{ provider: "openrouter", label: "OpenRouter · standard" }]);
+    expect(endFrameSupport(model)).toBe("provider");
+    expect(videoCapabilities(model, false, "character")).toMatchObject({ firstFrame: false, imageReferences: false });
+  });
+
+  it("handles a missing model without advertising inputs or durations", () => {
+    expect(videoCapabilities(undefined)).toMatchObject({ firstFrame: false, imageReferences: false, durations: [] });
   });
 });

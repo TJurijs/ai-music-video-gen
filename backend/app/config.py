@@ -124,7 +124,7 @@ VIDEO_MODELS = {
         "resolutions": ["480p", "720p", "1080p"],
         "aspects": ["16:9", "4:3", "1:1", "3:4", "9:16"],
         "supports_first_frame": True,
-        "supports_last_frame": False,
+        "supports_last_frame": True,
         "supports_reference_images": True,
         "pricing": {
             "480p": {"with_audio": 0.05, "without_audio": 0.05},
@@ -134,7 +134,7 @@ VIDEO_MODELS = {
         "max_duration": 30,
         "audio_reference_support": "app",
         "audio_note": "Audio reference uses your scene's song segment through fal, with scene and character images as references. Supports 2–15s scenes in this mode. Precise singing/lip sync has not been tested live. Standard generation uses OpenRouter and supports 2–30s.",
-        "reference_note": "Choose a first frame or separate character references.",
+        "reference_note": "OpenRouter frame mode accepts a first frame and optional target end frame. Separate character references and song-reference mode cannot be combined with frame targets.",
         "note": "Released August 2026. Use when a scene needs more than 15 seconds. Song audio is added during assembly.",
     },
     "seedance-2.5": {
@@ -287,6 +287,8 @@ VIDEO_MODELS = {
         # as SEPARATE segments after the app id. Don't collapse to
         # `seedance-2.0-fast/...` (that 404s with "Application not found").
         "fal_r2v_model_id": "bytedance/seedance-2.0/reference-to-video",
+        # fal R2V has no 9:21 option (unlike the OpenRouter frame route).
+        "audio_aspects": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         # When True, the user can flip audio_sync_enabled on this scene to
         # route video gen through fal's reference-to-video endpoint (with
         # the scene's audio slice + character refs, no first_frame).
@@ -330,6 +332,7 @@ VIDEO_MODELS = {
         # fal slug: the model lives under the 2.0 app namespace with /fast/
         # as a sub-segment, NOT as `seedance-2.0-fast` (that 404s).
         "fal_r2v_model_id": "bytedance/seedance-2.0/fast/reference-to-video",
+        "audio_aspects": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         "supports_audio_input": True,
         "tier": "cheap",
         "tagline": "Lower-cost Seedance drafts up to 15 seconds",
@@ -575,6 +578,29 @@ def video_durations(model_cfg: dict, audio_sync_enabled: bool = False) -> list[i
 
 
 # Image models — used for scene reference images
+# Separate provider keys preserve OpenRouter history and its different input
+# contract. fal queue schemas/prices checked 2026-10-20; audio is always off.
+for _family, _mode in (("v3", "image-to-video"), ("o3", "reference-to-video")):
+    for _tier, _resolution, _rate in (("standard", "720p", 0.084), ("pro", "1080p", 0.112)):
+        _key = f"kling-{_family}-{_tier}-fal"
+        VIDEO_MODELS[_key] = {
+            "name": f"Kling {'3.0' if _family == 'v3' else 'O3'} {_tier.title()} · fal",
+            "provider": "fal", "model_id": f"fal-ai/kling-video/{_family}/{_tier}/{_mode}",
+            "fal_kling_mode": _family, "show_in_catalog": True,
+            "tier": "cheap" if _tier == "standard" else "mid",
+            "tagline": "First and last frames with separate character Elements",
+            "durations": list(range(3, 16)), "max_duration": 15,
+            "resolutions": [_resolution], "aspects": ["16:9", "9:16", "1:1"],
+            "supports_first_frame": True, "supports_last_frame": True,
+            "supports_reference_images": True, "supports_audio_input": False,
+            "audio_reference_support": "none",
+            "pricing": {_resolution: {"with_audio": _rate, "without_audio": _rate}},
+            "audio_note": "No uploaded audio reference. App requests silent video and adds your original song during assembly.",
+            "reference_note": "Combine the first frame, an optional last frame and up to 3 Elements. Each needs a front view plus 1–3 additional views.",
+            "note": "Fixed output tier; no resolution parameter is sent. Image-based Elements only. Contract verified offline; no live app render yet.",
+            "contract_verified_at": "2026-10-20",
+        }
+
 IMAGE_MODELS = {
     "gemini-3.1-flash-lite-image": {
         "name": "Gemini 3.1 Flash Lite Image",

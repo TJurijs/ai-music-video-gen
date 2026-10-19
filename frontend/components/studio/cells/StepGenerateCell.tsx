@@ -1,7 +1,7 @@
 "use client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Image as ImageIcon, Video, RefreshCw, Search, CheckCircle2, AlertCircle } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project, Scene, GenerationJob, ProjectCosts, GenerationPhase } from "@/lib/types";
@@ -11,8 +11,9 @@ import { fmtCost } from "./generate/shared";
 
 type BulkRequest = { phase: GenerationPhase; sceneIds: number[]; force?: boolean; title: string; confirmLabel: string };
 
-export default function StepGenerateCell({ project, scenes, jobs, costs }: {
+export default function StepGenerateCell({ project, scenes, jobs, costs, onDirtyChange }: {
   project: Project; scenes: Scene[]; jobs: GenerationJob[]; costs?: ProjectCosts;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
@@ -22,6 +23,14 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
   const [filter, setFilter] = useState<SceneFilter>("all");
   const [search, setSearch] = useState("");
   const [dirtySceneIds, setDirtySceneIds] = useState<Set<number>>(() => new Set());
+  useEffect(() => { onDirtyChange?.(dirtySceneIds.size > 0); }, [dirtySceneIds.size, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  useEffect(() => {
+    if (!dirtySceneIds.size) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirtySceneIds.size]);
   const trackSettingsDirty = useCallback((sceneId: number, dirty: boolean) => {
     setDirtySceneIds((previous) => {
       if (previous.has(sceneId) === dirty) return previous;
@@ -40,11 +49,6 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
   const generateBatch = useMutation({
     mutationFn: ({ phase, sceneIds, force }: BulkRequest) => api.generation.generateBatch(project.id, sceneIds, !!force, phase),
     onSettled: refresh,
-  });
-  const setDefaultImage = useMutation({
-    mutationFn: (key: string) => api.projects.update(project.id, { default_image_model: key }),
-    onSuccess: refresh,
-    onError: (cause: Error) => setError(cause.message),
   });
 
   const runBulk = async (request: BulkRequest) => {
@@ -92,7 +96,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
 
   const done = view.complete.length;
   const running = view.running.length;
-  const busy = checking || generateBatch.isPending || setDefaultImage.isPending || !models;
+  const busy = checking || generateBatch.isPending || !models;
   const bulkBusy = busy || dirtySceneIds.size > 0;
   const filtered = filter === "all" ? view.scenes : view[filter];
   const shownScenes = filtered.filter((scene) => `${scene.order} ${scene.description || ""} ${scene.lyrics_segment || ""}`.toLowerCase().includes(search.toLowerCase()));
@@ -129,12 +133,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
         <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.04] p-3 space-y-2">
           <h4 className="text-xs font-medium text-blue-200">1 · Create the look</h4>
           <p className="text-xs text-zinc-400">Generate missing stills and review the first frames below.</p>
-          <label className="block text-xs text-zinc-400">Default image model
-            <select aria-label="Default image model" value={project.default_image_model || scenes[0]?.image_model || ""} disabled={bulkBusy || running > 0 || setDefaultImage.isPending} onChange={event => setDefaultImage.mutate(event.target.value)} className="mt-1 w-full rounded-md border border-white/10 bg-surface-3 px-2 py-2 text-xs text-white disabled:opacity-50">
-              {Object.entries(models?.image || {}).map(([key, item]) => <option key={key} value={key} disabled={item.available === false}>{item.name}{item.available === false ? " · unavailable" : ""}</option>)}
-            </select>
-          </label>
-          <p className="text-[11px] text-zinc-500">Used by new scenes and scenes following the default. Override it in each scene’s Image model settings. Existing stills stay in history.</p>
+          <p className="text-xs text-zinc-500">Each scene can use a generated still, an uploaded image, or the previous clip’s final frame.</p>
           <button onClick={() => runBulk({ phase: "image", sceneIds: view.stills.map((scene) => scene.id), title: "Generate missing stills", confirmLabel: "Generate stills" })} disabled={bulkBusy || !view.stills.length} className="w-full flex items-center justify-center gap-2 bg-blue-500/15 hover:bg-blue-500/30 border border-blue-500/30 text-blue-300 disabled:opacity-50 text-sm font-medium py-2.5 rounded-lg transition-colors">
             <ImageIcon className="h-4 w-4" />{view.stills.length ? `Generate ${view.stills.length} still${view.stills.length === 1 ? "" : "s"}` : "No missing stills"}
           </button>
@@ -143,7 +142,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
           <h4 className="text-xs font-medium text-violet-200">2 · Bring scenes to life</h4>
           <p className="text-xs text-zinc-400">Chained scenes wait for the previous clip’s final frame.</p>
           <button onClick={() => runBulk({ phase: "video", sceneIds: view.videos.map((scene) => scene.id), title: "Generate ready videos", confirmLabel: "Start videos" })} disabled={bulkBusy || !view.videos.length} className="w-full flex items-center justify-center gap-2 bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-medium py-2.5 rounded-lg transition-colors">
-            <Video className="h-4 w-4" />{view.videos.length ? `Generate ${view.videos.length} video${view.videos.length === 1 ? "" : "s"}` : "No videos ready yet"}
+            <Video className="h-4 w-4" />{view.videos.length ? `Generate ${view.videos.length} video${view.videos.length === 1 ? "" : "s"}` : done === scenes.length ? "All videos complete" : "No videos ready yet"}
           </button>
         </div>
       </div>
@@ -165,10 +164,10 @@ export default function StepGenerateCell({ project, scenes, jobs, costs }: {
       <div className="border-t border-white/10 pt-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h3 className="text-sm font-semibold">Scene workspace <span className="ml-1 text-xs font-normal text-zinc-500">{shownScenes.length} of {scenes.length}</span></h3><p className="mt-1 text-xs text-zinc-400">Choose each scene’s model, length and quality below. Compare capabilities in Models in the header.</p></div>
-          <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-surface-2 px-2.5 py-2"><Search className="h-3.5 w-3.5 text-zinc-500" /><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Find a scene" placeholder="Find a scene…" className="w-36 bg-transparent text-xs outline-none placeholder:text-zinc-600 sm:w-48" /></label>
+          <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-surface-2 px-2.5 py-2"><Search className="h-3.5 w-3.5 text-zinc-500" /><input disabled={dirtySceneIds.size > 0} value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Find a scene" placeholder="Find a scene…" className="w-36 bg-transparent text-xs outline-none placeholder:text-zinc-600 disabled:opacity-40 sm:w-48" /></label>
         </div>
         <div className="flex flex-wrap gap-1.5" aria-label="Filter scenes">
-          {filters.map((item) => <button key={item.key} onClick={() => setFilter(item.key)} aria-pressed={filter === item.key} className={`rounded-full border px-2.5 py-1.5 text-xs transition-colors ${filter === item.key ? "border-accent/40 bg-accent/15 text-violet-200" : "border-white/10 text-zinc-400 hover:text-white hover:bg-white/5"}`}>{item.label}<span className="ml-1.5 opacity-60">{item.count}</span></button>)}
+          {filters.map((item) => <button key={item.key} disabled={dirtySceneIds.size > 0} onClick={() => setFilter(item.key)} aria-pressed={filter === item.key} className={`rounded-full border px-2.5 py-1.5 text-xs transition-colors disabled:opacity-40 ${filter === item.key ? "border-accent/40 bg-accent/15 text-violet-200" : "border-white/10 text-zinc-400 hover:text-white hover:bg-white/5"}`}>{item.label}<span className="ml-1.5 opacity-60">{item.count}</span></button>)}
         </div>
       </div>
       <div className="grid gap-3">

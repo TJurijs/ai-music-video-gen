@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 import {
@@ -15,6 +15,8 @@ import StepGenerateCell from "./cells/StepGenerateCell";
 import StepAssembleCell from "./cells/StepAssembleCell";
 import { isSceneBusy } from "@/lib/generationView";
 import ModelsButton from "./ModelsButton";
+import ProjectDefaults from "./ProjectDefaults";
+import { useConfirm } from "@/components/ConfirmDialog";
 
 interface Props {
   project: Project;
@@ -28,6 +30,8 @@ interface Props {
 export default function FlowStudio({ project, song, scenes, characters, jobs, costs }: Props) {
   const router = useRouter();
   const qc = useQueryClient();
+  const confirm = useConfirm();
+  const [sceneDrafts, setSceneDrafts] = useState(false);
 
   // Compute step statuses
   const songStatus: CellStatus = !song
@@ -67,7 +71,7 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   // Auto-expand the first non-complete step on mount
   const initialExpand = useMemo(() => {
     if (songStatus !== "complete") return new Set([1]);
-    if (planStatus !== "complete") return new Set([3]);
+    if (planStatus !== "complete") return new Set([charactersStatus === "complete" ? 3 : 2]);
     if (generateStatus !== "complete") return new Set([4]);
     return new Set([5]);
   }, []); // intentionally only on mount
@@ -77,28 +81,22 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   const stepLabels = ["Song", "Characters", "Scene plan", "Generate", "Assemble"];
   const stepStatuses = [songStatus, charactersStatus, planStatus, generateStatus, assembleStatus];
   const openStep = (step: number) => {
-    setExpanded((current) => new Set(current).add(step));
+    setExpanded(new Set([step]));
     requestAnimationFrame(() => document.getElementById(`cell-${step}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
 
-  const toggle = (step: number) =>
-    setExpanded((s) => {
-      const next = new Set(s);
-      if (next.has(step)) next.delete(step);
-      else next.add(step);
-      return next;
-    });
-
   // Auto-expand step when its status flips to "ready" (i.e. it just got unlocked)
+  const previousPlanStatus = useRef(planStatus);
   useEffect(() => {
-    if (songStatus === "complete" && planStatus === "ready" && !expanded.has(3)) {
-      setExpanded((s) => new Set(s).add(3));
+    if (previousPlanStatus.current !== "ready" && planStatus === "ready") {
+      setExpanded(new Set([charactersStatus === "complete" ? 3 : 2]));
     }
-  }, [songStatus, planStatus]); // eslint-disable-line
+    previousPlanStatus.current = planStatus;
+  }, [planStatus, charactersStatus]);
 
   useEffect(() => {
     if (planStatus === "complete" && generateStatus === "ready" && !expanded.has(4)) {
-      setExpanded((s) => new Set(s).add(4));
+      setExpanded(new Set([4]));
     }
   }, [planStatus, generateStatus]); // eslint-disable-line
 
@@ -108,7 +106,10 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
       <header className="sticky top-0 z-40 backdrop-blur bg-surface/85 border-b border-white/5">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex items-center gap-3">
           <button
-            onClick={() => router.push("/projects")}
+            onClick={async () => {
+              if (sceneDrafts && !await confirm({ title: "Discard unsaved scene settings?", message: "You have changes in the scene workspace that have not been saved.", confirmLabel: "Discard and leave" })) return;
+              router.push("/projects");
+            }}
             className="text-zinc-500 hover:text-white p-1 rounded transition-colors"
             aria-label="Back to projects"
           >
@@ -143,14 +144,12 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
               {fmtCost(costs.total_usd)}
             </div>
           )}
-          <ProgressDots
-            steps={[songStatus, charactersStatus, planStatus, generateStatus, assembleStatus]}
-          />
         </div>
       </header>
 
       {/* Notebook content */}
       <main className="max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
+        <ProjectDefaults project={project} scenes={scenes} />
         <nav aria-label="Project workflow" className="grid grid-cols-5 gap-1.5 rounded-xl border border-white/5 bg-surface-2/50 p-2">
           {stepLabels.map((label, index) => <button key={label} onClick={() => openStep(index + 1)} disabled={stepStatuses[index] === "locked"} className={`rounded-lg px-1 sm:px-3 py-2.5 text-center text-[10px] sm:text-xs transition-colors disabled:opacity-35 ${expanded.has(index + 1) ? "bg-accent/15 text-violet-200" : "text-zinc-400 hover:bg-white/5 hover:text-white"}`}><span className="mr-1.5 text-zinc-500">{index + 1}</span>{label}{stepStatuses[index] === "complete" && <Check className="ml-1 inline h-3 w-3 text-emerald-400" />}</button>)}
         </nav>
@@ -161,7 +160,6 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
           subtitle={song ? `${song.title}${song.artist ? " · " + song.artist : ""}` : "Upload an MP3 or generate one"}
           status={songStatus}
           expanded={expanded.has(1)}
-          onToggle={() => toggle(1)}
           badge={
             <span className="flex items-center gap-2">
               {song?.status === "ready" && (
@@ -184,7 +182,6 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
           subtitle={characters.length ? `${characters.length} character${characters.length > 1 ? "s" : ""} defined` : "Define recurring characters for visual consistency"}
           status={charactersStatus}
           expanded={expanded.has(2)}
-          onToggle={() => toggle(2)}
           optional
         >
           <StepCharactersCell project={project} characters={characters} song={song} />
@@ -196,7 +193,6 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
           subtitle={songStatus !== "complete" ? "Add and analyze your song to unlock scene planning" : scenes.length ? `${scenes.length} scenes mapped to your song` : "Auto-plan or build scenes manually"}
           status={planStatus}
           expanded={expanded.has(3)}
-          onToggle={() => toggle(3)}
           badge={costs && (costs.by_type.llm_plan || costs.by_type.llm_expand) ? (
             <span className="text-[10px] text-green-400/80 font-mono">
               {fmtCost((costs.by_type.llm_plan || 0) + (costs.by_type.llm_expand || 0))}
@@ -214,14 +210,13 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
             : "Generate images and videos per scene"}
           status={generateStatus}
           expanded={expanded.has(4)}
-          onToggle={() => toggle(4)}
           badge={costs && costs.by_type.video ? (
             <span className="text-[10px] text-green-400/80 font-mono">
               {fmtCost((costs.by_type.video || 0) + (costs.by_type.image || 0))}
             </span>
           ) : undefined}
         >
-          <StepGenerateCell project={project} scenes={scenes} jobs={jobs} costs={costs} />
+          <StepGenerateCell project={project} scenes={scenes} jobs={jobs} costs={costs} onDirtyChange={setSceneDrafts} />
         </Cell>
 
         <Cell
@@ -230,13 +225,12 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
           subtitle={hasContiguousOpening ? "Stitch scenes with audio and export the finished video" : "Finish the first scene’s video to unlock a preview export"}
           status={assembleStatus}
           expanded={expanded.has(5)}
-          onToggle={() => toggle(5)}
         >
           <StepAssembleCell project={project} scenes={scenes} song={song} costs={costs} />
         </Cell>
 
         <div className="text-center text-[11px] text-zinc-700 py-8">
-          Steps unlock as you complete the previous one · Click any step header to expand
+          Your work is saved per scene. Use the workflow above to move between planning, creation and export.
         </div>
       </main>
 
@@ -373,24 +367,4 @@ function fmtCost(usd: number): string {
   if (usd < 0.01) return `<$0.01`;
   if (usd < 1) return `$${usd.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
   return `$${usd.toFixed(2)}`;
-}
-
-function ProgressDots({ steps }: { steps: CellStatus[] }) {
-  return (
-    <div className="hidden items-center gap-1.5 sm:flex">
-      {steps.map((s, i) => (
-        <span
-          key={i}
-          className={`block w-2 h-2 rounded-full transition-colors ${
-            s === "complete" ? "bg-green-500" :
-            s === "running" ? "bg-accent animate-pulse" :
-            s === "error" ? "bg-red-500" :
-            s === "ready" ? "bg-zinc-500" :
-            "bg-zinc-800"
-          }`}
-          title={`Step ${i + 1}: ${s}`}
-        />
-      ))}
-    </div>
-  );
 }

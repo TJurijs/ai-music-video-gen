@@ -14,7 +14,11 @@ from app.models import Scene, SceneAsset, ScenePromptVersion, Song, Project, Cha
 from app.config import settings, VIDEO_MODELS, video_durations, video_uses_audio_input
 from app.services import openrouter, pricing
 from app.services.image_models import apply_image_settings
+from app.services.video_defaults import apply_video_settings
+from app.services.end_frame import target_end_frame, extract_anchor
 from app.services.media_files import (
+    MAX_IMAGE_UPLOAD_BYTES,
+    IMAGE_EXTENSIONS,
     MAX_VIDEO_UPLOAD_BYTES,
     VIDEO_EXTENSIONS,
     MediaValidationError,
@@ -28,6 +32,8 @@ from app.services.media_files import (
 )
 from app.services.generation_state import release_stale_scene_claim
 from app.services.scene_timing import preserve_video_timing, video_timing_matches, active_video_timing_matches
+from app.services.scene_planner import PromptValidationError, resolve_story_brief
+from app.services.video_capabilities import video_capability_routes
 
 
 def _record_failed_chat_billing(
@@ -36,6 +42,7 @@ def _record_failed_chat_billing(
     fallback_cost: float,
     fallback_detail: str,
     error: Exception,
+    scene_id: Optional[int] = None,
 ) -> None:
     """Persist a billed LLM response even when parsing/validation later fails."""
     cost, detail, external_id, request_json = openrouter.consume_chat_billing(
@@ -47,6 +54,7 @@ def _record_failed_chat_billing(
     with Session(engine) as billing_db:
         billing_db.add(GenerationJob(
             project_id=project_id,
+            scene_id=scene_id,
             job_type=job_type,
             provider="openrouter",
             status="failed",
@@ -233,8 +241,16 @@ class SceneCreate(BaseModel):
     lyrics_segment: Optional[str] = None
 
 
+class KlingElementSelection(BaseModel):
+    character_id: int
+    frontal_asset_id: int
+    reference_asset_ids: list[int] = Field(min_length=1, max_length=3)
+
+
 class SceneUpdate(BaseModel):
+    kling_elements: Optional[list[KlingElementSelection]] = Field(default=None, max_length=3)
     image_model_override: Optional[bool] = None
+    video_model_override: Optional[bool] = None
     order: Optional[int] = None
     audio_start: Optional[float] = None
     audio_end: Optional[float] = None
@@ -252,12 +268,20 @@ class SceneUpdate(BaseModel):
 
 
 class SceneTimingUpdate(BaseModel):
+    kling_elements: Optional[list[KlingElementSelection]] = Field(default=None, max_length=3)
     image_model: Optional[str] = None
     image_model_override: Optional[bool] = None
+    video_model_override: Optional[bool] = None
+    video_reference_mode: Optional[str] = None
+    chain_from_prev: Optional[bool] = None
     duration: float = Field(gt=0, le=60, allow_inf_nan=False)
     video_model: Optional[str] = None
     resolution: Optional[str] = None
     audio_sync_enabled: Optional[bool] = None
+
+
+class EndFrameUpdate(BaseModel):
+    source_scene_id: Optional[int] = None
 
 
 class ExpandPromptsRequest(BaseModel):
@@ -265,6 +289,11 @@ class ExpandPromptsRequest(BaseModel):
 
 
 class GenerateBatchRequest(BaseModel):
+    timing_mode: str = Field(default="fixed", pattern="^(fixed|adaptive)$")
+    video_model: Optional[str] = None
+    resolution: Optional[str] = None
+    audio_sync_enabled: Optional[bool] = None
+    plan_token: Optional[str] = Field(default=None, max_length=100)
     project_id: int
     song_id: int
     target_scene_duration: int = Field(default=8, ge=1, le=60)
@@ -289,14 +318,28 @@ def list_scenes(project_id: int, db: Session = Depends(get_session)):
 
 @router.post("", status_code=201)
 def create_scene(data: SceneCreate, db: Session = Depends(get_session)):
-    if not db.get(Project, data.project_id):
+    project = db.get(Project, data.project_id)
+    if not project:
         raise HTTPException(404, "Project not found")
-    scene = Scene(**data.model_dump())
+    values = data.model_dump()
+    if "video_model" not in data.model_fields_set:
+        values["video_model"] = project.default_video_model
+    if "resolution" not in data.model_fields_set:
+        values["resolution"] = project.default_video_resolution
+    scene = Scene(**values)
     payload = {"image_model": data.image_model} if "image_model" in data.model_fields_set else {"image_model_override": False}
     apply_image_settings(scene, payload, db)
+    explicit_video = {key: getattr(data, key) for key in ("video_model", "resolution", "audio_sync_enabled", "video_reference_mode") if key in data.model_fields_set}
+    payload.update(explicit_video or {"video_model_override": False})
+    apply_video_settings(scene, payload, db)
+    _validate_video_settings(scene, payload, db)
     for key, value in payload.items():
         setattr(scene, key, value)
     db.add(scene)
+    db.flush()
+    for prompt_type, prompt in (("image", data.image_prompt), ("video", data.video_prompt)):
+        if prompt:
+            _save_prompt_version(db, scene, prompt_type, prompt, source="manual")
     db.commit()
     db.refresh(scene)
     return scene
@@ -310,7 +353,29 @@ def get_scene(scene_id: int, db: Session = Depends(get_session)):
     return _scene_with_urls(scene, db)
 
 
-def _validate_video_settings(scene: Scene, payload: dict, db: Session):
+def _validate_video_settings(scene: Scene, payload: dict, db: Session, *, project_override=None):
+    if "kling_elements" in payload:
+        from app.services.kling_elements import resolve_elements
+        bindings = payload.pop("kling_elements")
+        try:
+            resolve_elements(scene, db, bindings)
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        payload["kling_elements_json"] = json.dumps(bindings)
+    if "video_reference_mode" in payload and payload["video_reference_mode"] not in ("frame", "character"):
+        raise HTTPException(400, "video_reference_mode must be 'frame' or 'character'")
+    if payload.get("video_reference_mode") == "character":
+        payload["chain_from_prev"] = False
+    selected_cfg = VIDEO_MODELS.get(payload.get("video_model", scene.video_model), {})
+    if selected_cfg.get("fal_kling_mode"):
+        payload["video_reference_mode"] = "frame"
+    if "video_model" in payload and not selected_cfg.get("supports_reference_images"):
+        payload["video_reference_mode"] = "frame"
+    if {"video_model", "audio_sync_enabled", "video_reference_mode", "chain_from_prev", "video_model_override"}.intersection(payload):
+        try:
+            target_end_frame(scene.model_copy(update=payload), selected_cfg)
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if {"video_model", "audio_sync_enabled", "resolution", "audio_start", "audio_end"}.intersection(payload):
         proposed_model = payload.get("video_model", scene.video_model)
         selected_cfg = VIDEO_MODELS.get(proposed_model)
@@ -345,7 +410,7 @@ def _validate_video_settings(scene: Scene, payload: dict, db: Session):
         proposed_resolution = payload.get("resolution", scene.resolution)
         if proposed_resolution not in resolutions:
             raise HTTPException(400, f"{selected_cfg['name']} supports {', '.join(resolutions)} in this mode. Choose a supported resolution.")
-        project = db.get(Project, scene.project_id)
+        project = project_override or db.get(Project, scene.project_id)
         aspects = (selected_cfg.get("audio_aspects") if audio_active else None) or selected_cfg.get("aspects", [])
         if project and project.aspect_ratio not in aspects:
             raise HTTPException(400, f"{selected_cfg['name']} does not support the project's {project.aspect_ratio} aspect ratio.")
@@ -361,25 +426,14 @@ def update_scene(scene_id: int, data: SceneUpdate, db: Session = Depends(get_ses
         "audio_start", "audio_end", "description", "video_prompt",
         "image_prompt", "video_model", "image_model", "resolution",
         "image_model_override",
+        "video_model_override",
         "audio_sync_enabled", "video_reference_mode", "chain_from_prev",
+        "kling_elements",
     }
     if generation_inputs.intersection(payload):
         _ensure_scene_idle(scene, db)
     apply_image_settings(scene, payload, db)
-    if "video_reference_mode" in payload and payload["video_reference_mode"] not in ("frame", "character"):
-        raise HTTPException(400, "video_reference_mode must be 'frame' or 'character'")
-    if payload.get("video_reference_mode") == "character":
-        # Chaining is exact first-frame conditioning, so it cannot coexist
-        # with character-reference mode.
-        payload["chain_from_prev"] = False
-    if "video_model" in payload:
-        selected_cfg = VIDEO_MODELS.get(payload["video_model"])
-        if not selected_cfg:
-            raise HTTPException(400, f"Unknown video model: {payload['video_model']}")
-        if not selected_cfg.get("supports_reference_images"):
-            # Switching away from a refs-capable model must not leave a
-            # hidden character-mode selection that the new model can't use.
-            payload["video_reference_mode"] = "frame"
+    apply_video_settings(scene, payload, db)
     _validate_video_settings(scene, payload, db)
     boundary_changed = any(key in payload and abs(payload[key] - getattr(scene, key)) > 0.001 for key in ("audio_start", "audio_end"))
     if boundary_changed:
@@ -452,6 +506,47 @@ def _ensure_no_saved_video_job(db, scene_ids):
         raise HTTPException(409, "Wait for the current assembly to finish before changing scene timing.")
 
 
+@router.post("/{scene_id}/end-frame")
+def set_end_frame(scene_id: int, data: EndFrameUpdate, db: Session = Depends(get_session)):
+    """Pin a same-project video's exact opening pixels as this shot's end target."""
+    destination = None
+    try:
+        scene = db.get(Scene, scene_id)
+        if not scene:
+            raise HTTPException(404, "Scene not found")
+        _ensure_scene_idle(scene, db, include_remote_job=True)
+        if data.source_scene_id is None:
+            scene.target_end_frame_path = None
+            scene.target_end_frame_source_scene_id = None
+        else:
+            source = db.get(Scene, data.source_scene_id)
+            if not source or source.project_id != scene.project_id:
+                raise HTTPException(404, "Source scene must belong to this project")
+            if not source.video_path or not active_video_timing_matches(db, source):
+                raise HTTPException(400, "Source scene needs an active video for its current timing")
+            destination = upload_destination(scene.project_id, "extracted", f"scene_{scene.id}_end_target", "png")
+            candidate = scene.model_copy(update={"target_end_frame_path": source.video_path})
+            target_end_frame(candidate, VIDEO_MODELS.get(scene.video_model, {}))
+            extract_anchor(source.video_path, destination)
+            scene.target_end_frame_path = destination
+            scene.target_end_frame_source_scene_id = source.id
+        db.add(scene)
+        db.commit()
+        db.refresh(scene)
+        return _scene_with_urls(scene, db)
+    except HTTPException:
+        raise
+    except RuntimeError as exc:
+        db.rollback()
+        remove_storage_file(destination)
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        remove_storage_file(destination)
+        traceback.print_exc()
+        raise HTTPException(500, f"End-frame setup failed ({type(exc).__name__}: {str(exc)[:300]})") from exc
+
+
 @router.post("/{scene_id}/timing")
 def update_scene_timing(scene_id: int, data: SceneTimingUpdate, db: Session = Depends(get_session)):
     """Change one scene's length and shift following song windows atomically."""
@@ -475,6 +570,7 @@ def update_scene_timing(scene_id: int, data: SceneTimingUpdate, db: Session = De
                 previous_end = item.audio_end
         payload = data.model_dump(exclude_none=True, exclude={"duration"})
         apply_image_settings(scene, payload, db)
+        apply_video_settings(scene, payload, db)
         payload["audio_end"] = scene.audio_start + data.duration
         _validate_video_settings(scene, payload, db)
         if changed and abs(data.duration - round(data.duration)) > 0.001:
@@ -588,8 +684,164 @@ def delete_all_scenes(project_id: int, db: Session = Depends(get_session)):
     return {"deleted": count}
 
 
+def _planning_video_settings(req, project, db, duration=None):
+    from app.services.video_capabilities import video_capability_routes
+    key = req.video_model or project.default_video_model
+    config = VIDEO_MODELS.get(key)
+    if not config or config.get("available") is False:
+        raise HTTPException(400, "Choose an available video model before planning scenes.")
+    if req.audio_sync_enabled and not config.get("supports_audio_input"):
+        raise HTTPException(400, "This video model does not accept an audio reference. Turn it off or choose another model before planning.")
+    audio = video_uses_audio_input(config, bool(req.audio_sync_enabled))
+    route = next((r for r in video_capability_routes(config) if r["mode"] == ("audio" if audio else "frame")), None)
+    if not route or not route["durations"]:
+        raise HTTPException(400, "This model has no connected planning mode.")
+    resolution = req.resolution or (project.default_video_resolution if project.default_video_resolution in route["resolutions"] else route["resolutions"][0])
+    candidate = Scene(project_id=project.id, order=1, audio_start=0, audio_end=duration or route["durations"][0])
+    values = {"video_model": key, "resolution": resolution, "audio_sync_enabled": audio, "video_reference_mode": "frame"}
+    _validate_video_settings(candidate, values, db)
+    return key, resolution, audio, route
+
+
+async def _generate_adaptive_batch(req, db):
+    """Same batch endpoint; the first response also pins its full-song outline."""
+    from uuid import uuid4
+    from app.services import scene_planner
+    from app.services.adaptive_planning import plan_adaptive_opening, validate_timeline, validate_batch, song_signature
+    from app.services.audio_analysis import words_in_range
+    project = db.get(Project, req.project_id)
+    song = db.get(Song, req.song_id)
+    if not project or not song or song.project_id != req.project_id:
+        raise HTTPException(404, "Song not found in this project")
+    if song.status != "ready" or not song.duration or not math.isfinite(song.duration) or song.duration <= 0:
+        raise HTTPException(400, "Analyze the song before planning its scene lengths.")
+    key, resolution, audio, route = _planning_video_settings(req, project, db)
+    cast = db.exec(select(Character).where(Character.project_id == project.id).order_by(Character.id)).all()
+    existing = db.exec(select(Scene).where(Scene.project_id == project.id).order_by(Scene.order)).all()
+    for scene in existing:
+        _ensure_scene_idle(scene, db, include_remote_job=True)
+    signature = song_signature(song)
+    settings_snapshot = {"video_model": key, "resolution": resolution, "audio_sync_enabled": audio,
+                         "song_signature": signature, "preferred_length": req.target_scene_duration,
+                         "brief": resolve_story_brief(req.story_seed, project.story_seed, project.description),
+                         "style": project.style or "", "aspect_ratio": project.aspect_ratio,
+                         "cast": [{"id": c.id, "name": c.name, "description": c.description} for c in cast]}
+    replay = bool(req.plan_token and req.plan_token == project.scene_plan_token)
+    starting = req.start_index == 0 and not replay
+    if not starting:
+        try:
+            saved = json.loads(project.scene_timing_plan_json or "null")
+        except ValueError:
+            saved = None
+        if not isinstance(saved, dict) or project.scene_length_mode != "adaptive":
+            raise HTTPException(409, "No saved variable-length outline exists. Start a new scene plan.")
+        if req.plan_token and req.plan_token != project.scene_plan_token:
+            raise HTTPException(409, "The saved plan belongs to another planning run. Refresh before continuing.")
+        if any(saved.get(name) != value for name, value in settings_snapshot.items()) or (project.default_video_model, project.default_video_resolution) != (key, resolution):
+            raise HTTPException(409, "The planning model, quality, song, pacing or creative direction changed. Restore the saved settings and brief to continue, or start a new plan.")
+        outline = saved["outline"]
+        windows = validate_timeline(outline, song.duration, route["durations"])
+        prefix = [s for s in existing if s.order <= req.start_index]
+        if len(prefix) != req.start_index or any(s.order != i + 1 or (s.audio_start, s.audio_end) != windows[i] for i, s in enumerate(prefix)):
+            raise HTTPException(409, "The saved scene prefix no longer matches this timing outline. Start a new plan after manual timing edits.")
+        batch_windows = windows[req.start_index:req.start_index + req.batch_size]
+        target = [s for s in existing if req.start_index < s.order <= req.start_index + len(batch_windows)]
+        if target:
+            if len(target) != len(batch_windows) or any((s.audio_start, s.audio_end) != batch_windows[i] for i, s in enumerate(target)):
+                raise HTTPException(409, "This batch is incomplete or its timing changed. Review the saved scenes before continuing.")
+            return _planning_batch_result(target, req.start_index, len(windows), db)
+        if not batch_windows:
+            return _planning_batch_result([], req.start_index, len(windows), db)
+        if any(s.order > req.start_index for s in existing):
+            raise HTTPException(409, "The plan has missing scenes before a later saved scene. Review the timeline before continuing.")
+        def parsed(value, fallback):
+            try:
+                return json.loads(value or "null") or fallback
+            except (TypeError, ValueError):
+                return fallback
+        scenes = await scene_planner.plan_scene_batch(
+            title=song.title, artist=song.artist or "", style=project.style or "", aspect_ratio=project.aspect_ratio,
+            bpm=song.bpm or 120, key=song.key or "C", sections=parsed(song.sections_json, []), beats=parsed(song.beats_json, []),
+            words=parsed(song.transcription_json, []), characters=[{"name": c.name, "description": c.description} for c in cast],
+            target_scene_duration=req.target_scene_duration, duration=song.duration,
+            llm_model=req.llm_model or "google/gemini-3-flash-preview",
+            story_seed=resolve_story_brief(req.story_seed, project.story_seed, project.description),
+            theme_analysis=parsed(song.theme_analysis, {}), full_lyrics=song.lyrics,
+            previous_scenes=[{"order": s.order, "audio_start": s.audio_start, "audio_end": s.audio_end,
+                              "description": s.description, "image_prompt": s.image_prompt, "video_prompt": s.video_prompt} for s in prefix],
+            batch_windows=batch_windows, batch_start_index=req.start_index, total_scenes=len(windows),
+            timing_outline=outline, video_contract=route,
+        )
+        validate_batch(scenes, batch_windows, req.start_index)
+    else:
+        outline, windows, scenes = await plan_adaptive_opening(
+            song=song, project=project, characters=cast,
+            brief=resolve_story_brief(req.story_seed, project.story_seed, project.description),
+            preferred_length=req.target_scene_duration, route=route, batch_size=req.batch_size,
+            llm_model=req.llm_model or "google/gemini-3-flash-preview",
+        )
+        # Validate at the persistence boundary too; tests and future adapters
+        # cannot bypass model limits or erase a plan with malformed prompts.
+        windows = validate_timeline(outline, song.duration, route["durations"])
+        batch_windows = windows[:req.batch_size]
+        validate_batch(scenes, batch_windows, 0)
+
+    removed = []
+    if starting:
+        _detach_scene_jobs(db, [s.id for s in existing])
+        for scene in existing:
+            removed.extend([scene.reference_image_path, scene.video_path, scene.extracted_last_frame_path, scene.target_end_frame_path])
+            removed.extend(a.file_path for a in scene.assets)
+            db.delete(scene)
+        db.flush()
+        project.scene_timing_plan_json = json.dumps({**settings_snapshot, "outline": outline}, ensure_ascii=False)
+        project.scene_length_mode = "adaptive"
+        project.scene_plan_token = req.plan_token or uuid4().hex
+        project.target_scene_duration = req.target_scene_duration
+        project.default_video_model, project.default_video_resolution = key, resolution
+        if req.story_seed is not None:
+            project.story_seed = req.story_seed.strip()
+        db.add(project)
+    try:
+        words = json.loads(song.transcription_json or "[]")
+    except (TypeError, ValueError):
+        words = []
+    created = []
+    for index, item in enumerate(scenes):
+        start, end = batch_windows[index]
+        scene = Scene(project_id=project.id, order=req.start_index + index + 1, audio_start=start, audio_end=end,
+                      description=item["description"], video_model=key, image_model=project.default_image_model,
+                      resolution=resolution, audio_sync_enabled=audio, prompts_expanded=True,
+                      lyrics_segment=words_in_range(words, start, end) if words else "")
+        db.add(scene); db.flush()
+        _save_prompt_version(db, scene, "image", item["image_prompt"], source="plan")
+        _save_prompt_version(db, scene, "video", item["video_prompt"], source="plan")
+        created.append(scene)
+    cost, detail = pricing.llm_plan_cost()
+    cost, detail, external_id, request_json = openrouter.consume_chat_billing(cost, detail)
+    db.add(GenerationJob(project_id=project.id, job_type="llm_plan", provider="openrouter", status="completed",
+                         cost_usd=cost, cost_detail=f"{detail} · variable-length batch ({len(created)} scenes)",
+                         external_id=external_id, request_json=request_json, completed_at=datetime.utcnow()))
+    db.commit()
+    remove_storage_files(removed)
+    return _planning_batch_result(created, req.start_index, len(windows), db)
+
+
+def _planning_batch_result(scenes, start, total, db):
+    next_index = min(total, start + len(scenes))
+    return {"batch_scenes": [_scene_with_urls(s, db) for s in scenes], "scenes_so_far": next_index,
+            "total_planned": total, "has_more": next_index < total,
+            "next_start_index": next_index if next_index < total else None}
+
+
 @router.post("/generate-batch")
 async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(get_session)):
+    from app.services.planning_admission import planning_admission
+    with planning_admission(db, req.project_id):
+        return await _generate_scene_batch_impl(req, db)
+
+
+async def _generate_scene_batch_impl(req: GenerateBatchRequest, db: Session):
     """Plan + expand a batch of scenes in a single short LLM call.
 
     Flow (orchestrated by the frontend):
@@ -613,6 +865,8 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
             raise HTTPException(400, "batch_size must be between 1 and 10")
         if req.target_scene_duration < 1 or req.target_scene_duration > 60:
             raise HTTPException(400, "target_scene_duration must be between 1 and 60 seconds")
+        if req.timing_mode == "adaptive":
+            return await _generate_adaptive_batch(req, db)
         song = db.get(Song, req.song_id)
         if not song or song.project_id != req.project_id:
             raise HTTPException(404, "Song not found in this project")
@@ -634,7 +888,7 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
 
         # Persist the seed on first batch so AI tools (and the user, on next
         # reload) inherit the same direction.
-        if req.start_index == 0 and req.story_seed is not None and req.story_seed.strip():
+        if req.start_index == 0 and req.story_seed is not None:
             project.story_seed = req.story_seed.strip()
             db.add(project)
 
@@ -659,6 +913,11 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
             theme_analysis = {}
 
         from app.services.scene_planner import plan_scene_batch, compute_scene_windows
+        # Reject incompatible defaults before paying for a planning response.
+        # The requested scene length is never shortened to fit a model.
+        selected_key, selected_resolution, selected_audio, selected_route = _planning_video_settings(req, project, db, req.target_scene_duration)
+        if req.start_index > 0 and (project.scene_length_mode == "adaptive" or (selected_key, selected_resolution) != (project.default_video_model, project.default_video_resolution)):
+            raise HTTPException(409, "Planning mode, model or quality changed. Continue with the saved planning settings or start a new plan.")
         try:
             windows = compute_scene_windows(song.duration or 0, req.target_scene_duration)
         except ValueError as exc:
@@ -755,13 +1014,14 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
             target_scene_duration=req.target_scene_duration,
             duration=song.duration or 0,
             llm_model=req.llm_model or "google/gemini-3-flash-preview",
-            story_seed=(req.story_seed or project.story_seed or "").strip() or None,
+            story_seed=resolve_story_brief(req.story_seed, project.story_seed, project.description),
             theme_analysis=theme_analysis,
             full_lyrics=song.lyrics,
             previous_scenes=previous_scenes,
             batch_windows=batch_windows,
             batch_start_index=req.start_index,
             total_scenes=total_scenes,
+            video_contract=selected_route,
         )
 
         # Sanity-check the LLM response BEFORE attempting to insert. The
@@ -825,8 +1085,7 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
 
         # Persist this batch's scenes one-by-one so frontend polling sees
         # them appear progressively if the request happens to take longer.
-        default_res = (VIDEO_MODELS.get(settings.default_video_model, {})
-                       .get("resolutions") or ["720p"])[0]
+        default_res = selected_resolution
         from app.services.audio_analysis import words_in_range
         created: list[Scene] = []
         for i, sd in valid_items:
@@ -846,9 +1105,10 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
                 video_prompt=sd.get("video_prompt"),
                 image_prompt=sd.get("image_prompt"),
                 lyrics_segment=lyrics,
-                video_model=settings.default_video_model,
+                video_model=selected_key,
                 image_model=project.default_image_model,
                 resolution=default_res,
+                audio_sync_enabled=selected_audio,
                 # The batch flow IS the expansion — every scene comes back
                 # with a full video_prompt + image_prompt + description, so
                 # mark expanded immediately for the green "AI" badge.
@@ -878,6 +1138,13 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
                 f"Try re-running.",
             )
 
+        if req.start_index == 0:
+            project.default_video_model = selected_key
+            project.default_video_resolution = selected_resolution
+            project.scene_length_mode = "fixed"
+            project.scene_timing_plan_json = None
+            project.scene_plan_token = req.plan_token
+            db.add(project)
         # Per-batch cost row so the project total grows incrementally rather
         # than only at the end.
         cost, detail = pricing.llm_plan_cost()
@@ -906,7 +1173,17 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
             "has_more": next_index < total_scenes,
             "next_start_index": next_index if next_index < total_scenes else None,
         }
+    except PromptValidationError as exc:
+        db.rollback()
+        fallback_cost, fallback_detail = pricing.llm_plan_cost()
+        _record_failed_chat_billing(req.project_id, "llm_plan", fallback_cost, fallback_detail, exc)
+        raise HTTPException(
+            502,
+            f"The planner returned an incomplete or invalid scene plan. {str(exc)[:300]} "
+            "Your existing scenes are unchanged. Review the brief before trying again; no automatic retry was made.",
+        ) from exc
     except HTTPException as exc:
+        db.rollback()
         fallback_cost, fallback_detail = pricing.llm_plan_cost()
         _record_failed_chat_billing(
             req.project_id,
@@ -917,6 +1194,7 @@ async def generate_scene_batch(req: GenerateBatchRequest, db: Session = Depends(
         )
         raise
     except Exception as e:
+        db.rollback()
         fallback_cost, fallback_detail = pricing.llm_plan_cost()
         _record_failed_chat_billing(
             req.project_id,
@@ -990,6 +1268,7 @@ def chain_to_next(scene_id: int, db: Session = Depends(get_session)):
         video_model=scene.video_model,
         image_model=scene.image_model,
         image_model_override=scene.image_model_override,
+        video_model_override=scene.video_model_override,
         resolution=scene.resolution,
         audio_sync_enabled=video_uses_audio_input(
             VIDEO_MODELS.get(scene.video_model, {}), scene.audio_sync_enabled,
@@ -1004,6 +1283,19 @@ def chain_to_next(scene_id: int, db: Session = Depends(get_session)):
     return _scene_with_urls(next_scene, db)
 
 
+def _scene_prompt_image_role(scene: Scene) -> str:
+    """Match prompt-generation image roles to the selected render payload."""
+    config = VIDEO_MODELS.get(scene.video_model, {})
+    mode = "audio" if video_uses_audio_input(config, scene.audio_sync_enabled) else scene.video_reference_mode
+    route = next((route for route in video_capability_routes(config) if route["mode"] == mode), {})
+    if route.get("firstFrame"):
+        return "first_frame"
+    if mode == "audio" and route.get("imageReferences"):
+        return "composition_reference"
+    # Standard character mode sends named cast portraits, never the scene still.
+    return "none"
+
+
 @router.post("/{scene_id}/expand-prompts")
 async def expand_prompts(
     scene_id: int,
@@ -1011,72 +1303,107 @@ async def expand_prompts(
     db: Session = Depends(get_session),
 ):
     """Re-generate detailed video/image prompts for a scene using LLM."""
-    scene = db.get(Scene, scene_id)
-    if not scene:
-        raise HTTPException(404, "Scene not found")
+    scene = None
+    try:
+        scene = db.get(Scene, scene_id)
+        if not scene:
+            raise HTTPException(404, "Scene not found")
 
-    project = db.get(Project, scene.project_id)
-    characters = db.exec(
-        select(Character).where(Character.project_id == scene.project_id)
-    ).all()
+        project = db.get(Project, scene.project_id)
+        if not project:
+            raise HTTPException(404, "Project not found")
+        characters = db.exec(
+            select(Character).where(Character.project_id == scene.project_id)
+        ).all()
 
-    # Look up neighboring scenes for narrative context
-    prev_scene = db.exec(
-        select(Scene).where(
-            Scene.project_id == scene.project_id,
-            Scene.order < scene.order,
-        ).order_by(Scene.order.desc())
-    ).first()
-    next_scene = db.exec(
-        select(Scene).where(
-            Scene.project_id == scene.project_id,
-            Scene.order > scene.order,
-        ).order_by(Scene.order)
-    ).first()
+        # Look up neighboring scenes for narrative context
+        prev_scene = db.exec(
+            select(Scene).where(
+                Scene.project_id == scene.project_id,
+                Scene.order < scene.order,
+            ).order_by(Scene.order.desc())
+        ).first()
+        next_scene = db.exec(
+            select(Scene).where(
+                Scene.project_id == scene.project_id,
+                Scene.order > scene.order,
+            ).order_by(Scene.order)
+        ).first()
 
-    from app.services.scene_planner import generate_scene_prompts
-    prompts = await generate_scene_prompts(
-        description=scene.description or "",
-        style=project.style or "",
-        characters=[{"name": c.name, "description": c.description} for c in characters],
-        lyrics=scene.lyrics_segment or "",
-        previous_scene=prev_scene.description if prev_scene else None,
-        next_scene=next_scene.description if next_scene else None,
-        previous_image_prompt=prev_scene.image_prompt if prev_scene else None,
-        next_image_prompt=next_scene.image_prompt if next_scene else None,
-        duration_seconds=scene.audio_end - scene.audio_start,
-        story_seed=(project.story_seed or "").strip() or None,
-        llm_model=(req.llm_model if req else None) or "google/gemini-3-flash-preview",
-    )
-    # Only overwrite if the LLM gave us a non-empty string — never clobber
-    # existing prompts with empty strings from a flaky response.
-    new_vp = (prompts.get("video_prompt") or "").strip()
-    new_ip = (prompts.get("image_prompt") or "").strip()
-    if new_vp:
-        _save_prompt_version(db, scene, "video", new_vp, source="expand")
-    if new_ip:
-        _save_prompt_version(db, scene, "image", new_ip, source="expand")
-    if new_vp or new_ip:
-        scene.prompts_expanded = True
-    db.add(scene)
+        from app.services.scene_planner import generate_scene_prompts
+        prompts = await generate_scene_prompts(
+            description=scene.description or "",
+            style=project.style or "",
+            characters=[{"name": c.name, "description": c.description} for c in characters],
+            lyrics=scene.lyrics_segment or "",
+            previous_scene=prev_scene.description if prev_scene else None,
+            next_scene=next_scene.description if next_scene else None,
+            previous_image_prompt=prev_scene.image_prompt if prev_scene else None,
+            next_image_prompt=next_scene.image_prompt if next_scene else None,
+            duration_seconds=scene.audio_end - scene.audio_start,
+            story_seed=resolve_story_brief(project.story_seed, project.description),
+            scene_order=scene.order,
+            total_scenes=len(db.exec(select(Scene.id).where(Scene.project_id == scene.project_id)).all()),
+            first_frame_path=(
+                prev_scene.extracted_last_frame_path if prev_scene else None
+            ) if scene.chain_from_prev else scene.reference_image_path,
+            target_end_frame_path=scene.target_end_frame_path,
+            scene_image_role=_scene_prompt_image_role(scene),
+            llm_model=(req.llm_model if req else None) or "google/gemini-3-flash-preview",
+        )
+        # Only overwrite if the LLM gave us a non-empty string — never clobber
+        # existing prompts with empty strings from a flaky response.
+        new_vp = (prompts.get("video_prompt") or "").strip()
+        new_ip = (prompts.get("image_prompt") or "").strip()
+        if new_vp:
+            _save_prompt_version(db, scene, "video", new_vp, source="expand")
+        if new_ip:
+            _save_prompt_version(db, scene, "image", new_ip, source="expand")
+        if new_vp or new_ip:
+            scene.prompts_expanded = True
+        db.add(scene)
 
-    # Record LLM expand cost
-    exp_cost, exp_detail = pricing.llm_expand_cost()
-    exp_cost, exp_detail, external_id, request_json = openrouter.consume_chat_billing(
-        exp_cost,
-        exp_detail,
-    )
-    db.add(GenerationJob(
-        project_id=scene.project_id, scene_id=scene.id, job_type="llm_expand",
-        provider="openrouter", status="completed",
-        cost_usd=exp_cost, cost_detail=exp_detail,
-        external_id=external_id, request_json=request_json,
-        completed_at=datetime.utcnow(),
-    ))
+        # Record LLM expand cost
+        exp_cost, exp_detail = pricing.llm_expand_cost()
+        exp_cost, exp_detail, external_id, request_json = openrouter.consume_chat_billing(
+            exp_cost,
+            exp_detail,
+        )
+        db.add(GenerationJob(
+            project_id=scene.project_id, scene_id=scene.id, job_type="llm_expand",
+            provider="openrouter", status="completed",
+            cost_usd=exp_cost, cost_detail=exp_detail,
+            external_id=external_id, request_json=request_json,
+            completed_at=datetime.utcnow(),
+        ))
 
-    db.commit()
-    db.refresh(scene)
-    return _scene_with_urls(scene, db)
+        db.commit()
+        db.refresh(scene)
+        return _scene_with_urls(scene, db)
+    except PromptValidationError as exc:
+        db.rollback()
+        fallback_cost, fallback_detail = pricing.llm_expand_cost()
+        _record_failed_chat_billing(
+            scene.project_id, "llm_expand", fallback_cost, fallback_detail, exc, scene_id=scene_id,
+        )
+        raise HTTPException(
+            502,
+            f"Prompt generation returned an incomplete or invalid response. {str(exc)[:300]} "
+            "Your saved prompts are unchanged. Try a different planning model or edit the prompts manually.",
+        ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        if scene is not None:
+            fallback_cost, fallback_detail = pricing.llm_expand_cost()
+            _record_failed_chat_billing(
+                scene.project_id, "llm_expand", fallback_cost, fallback_detail, exc, scene_id=scene_id,
+            )
+        print("[expand-prompts] uncaught:")
+        traceback.print_exc()
+        raise HTTPException(500, f"Prompt expansion failed ({type(exc).__name__}: {str(exc)[:300]}).") from exc
+
 
 
 class ContinuationPromptRequest(BaseModel):
@@ -1089,8 +1416,8 @@ async def generate_continuation_prompt(
     req: Optional[ContinuationPromptRequest] = None,
     db: Session = Depends(get_session),
 ):
-    """Generate this scene's video + image prompts grounded on the PREVIOUS
-    scene's actual rendered last frame.
+    """Generate this scene's motion prompt from the previous rendered last frame
+    and any configured end-frame target.
 
     Used when `chain_from_prev` is on and the user hasn't manually written
     a prompt yet: feeds the real last-frame image into a vision-LLM along
@@ -1107,6 +1434,7 @@ async def generate_continuation_prompt(
     "generate scene N first."
     """
     import os
+    scene = None
     try:
         scene = db.get(Scene, scene_id)
         if not scene:
@@ -1116,6 +1444,13 @@ async def generate_continuation_prompt(
         if not project:
             raise HTTPException(404, "Project not found")
 
+        scene_image_role = _scene_prompt_image_role(scene)
+        if scene_image_role == "none":
+            raise HTTPException(
+                400,
+                "This video mode does not use the previous scene's image. Use AI Expand, "
+                "or choose a mode that accepts a first frame or composition reference.",
+            )
         prev_scene = db.exec(
             select(Scene).where(
                 Scene.project_id == scene.project_id,
@@ -1200,7 +1535,7 @@ async def generate_continuation_prompt(
             characters=[{"name": c.name, "description": c.description} for c in characters],
             lyrics=scene.lyrics_segment or "",
             duration_seconds=scene.audio_end - scene.audio_start,
-            story_seed=(project.story_seed or "").strip() or None,
+            story_seed=resolve_story_brief(project.story_seed, project.description),
             prev_description=prev_scene.description,
             prev_video_prompt=prev_scene.video_prompt,
             this_description=scene.description,
@@ -1209,6 +1544,9 @@ async def generate_continuation_prompt(
             all_prev_scenes=all_prev_scenes,
             audio_position_pct=position_pct,
             total_scenes_estimate=total_scenes_estimate,
+            scene_order=scene.order,
+            target_end_frame_path=scene.target_end_frame_path,
+            scene_image_role=scene_image_role,
             llm_model=(req.llm_model if req else None) or "google/gemini-3-flash-preview",
         )
 
@@ -1259,9 +1597,28 @@ async def generate_continuation_prompt(
         db.commit()
         db.refresh(scene)
         return _scene_with_urls(scene, db)
+    except PromptValidationError as exc:
+        db.rollback()
+        fallback_cost, fallback_detail = pricing.llm_expand_cost()
+        _record_failed_chat_billing(
+            scene.project_id, "llm_expand", fallback_cost,
+            f"{fallback_detail} · continuation", exc, scene_id=scene_id,
+        )
+        raise HTTPException(
+            502,
+            f"Continuation returned an incomplete or invalid response. {str(exc)[:300]} "
+            "Your saved scene is unchanged. Try a different planning model or edit its motion prompt manually.",
+        ) from exc
     except HTTPException:
         raise
     except Exception as e:
+        db.rollback()
+        if scene is not None:
+            fallback_cost, fallback_detail = pricing.llm_expand_cost()
+            _record_failed_chat_billing(
+                scene.project_id, "llm_expand", fallback_cost,
+                f"{fallback_detail} · continuation", e, scene_id=scene_id,
+            )
         print("[continuation-prompt] uncaught:")
         traceback.print_exc()
         raise HTTPException(
@@ -1448,9 +1805,16 @@ def _scene_with_urls(
     *, assets: list[SceneAsset] | None = None,
     prompt_versions: list[ScenePromptVersion] | None = None,
 ) -> dict:
+    # Commit expires ORM fields. model_dump() does not reload them, so a
+    # just-saved planning batch otherwise loses id/timing/model in its reply.
+    from sqlalchemy import inspect as sa_inspect
+    if db is not None and sa_inspect(scene).expired:
+        db.refresh(scene)
     d = scene.model_dump()
+    d["kling_elements"] = json.loads(scene.kling_elements_json or "[]")
     d["reference_image_url"] = _to_storage_url(scene.reference_image_path)
     d["video_url"] = _to_storage_url(scene.video_path)
+    d["target_end_frame_url"] = _to_storage_url(scene.target_end_frame_path)
     # Used by the chain UI to display the actual handoff frame.
     # cache_bust=True because this file is REWRITTEN IN PLACE on every video
     # regen of the source scene (same filename `scene_N_last.jpg`). Without
@@ -1729,6 +2093,70 @@ async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session)
         media_type="audio/wav" if lossless else "audio/mpeg",
         filename=f"scene_{scene.order}_{scene.audio_start:.1f}-{scene.audio_end:.1f}s.{'wav' if lossless else 'mp3'}",
     )
+
+
+async def _store_scene_image_upload(scene_id: int, file: UploadFile, db: Session, *, end_frame: bool):
+    destination = None
+    try:
+        scene = db.get(Scene, scene_id)
+        if not scene:
+            raise HTTPException(404, "Scene not found")
+        _ensure_scene_idle(scene, db, include_remote_job=True)
+        ext = validated_extension(file.filename, IMAGE_EXTENSIONS, fallback="image.png")
+        destination = upload_destination(scene.project_id, "extracted" if end_frame else "images",
+                                         f"scene_{scene.id}_{'end_target' if end_frame else 'upload'}", ext)
+        await save_upload_limited(file, destination, max_bytes=MAX_IMAGE_UPLOAD_BYTES)
+        await validate_media_async(destination, "image")
+        if end_frame:
+            candidate = scene.model_copy(update={"target_end_frame_path": destination})
+            target_end_frame(candidate, VIDEO_MODELS.get(scene.video_model, {}))
+            scene.target_end_frame_path = destination
+            scene.target_end_frame_source_scene_id = None
+        else:
+            from app.services.versioning import make_active
+            asset = SceneAsset(scene_id=scene.id, asset_type="image", file_path=destination,
+                               model_used="uploaded", cost_usd=0.0,
+                               cost_detail="Uploaded scene image",
+                               metadata_json=json.dumps({"provider": "upload", "uploaded_filename": safe_original_name(file.filename, "image.png")}))
+            make_active(db, target=asset,
+                        siblings_filter=[SceneAsset.scene_id == scene.id, SceneAsset.asset_type == "image"],
+                        on_active_change=lambda active: setattr(scene, "reference_image_path", active.file_path))
+            # A deliberate upload selects this image for the next generation.
+            scene.chain_from_prev = False
+            scene.video_reference_mode = "frame"
+            if not scene.video_path:
+                scene.status = "image_ready"
+                scene.error_message = None
+        db.add(scene)
+        db.flush()
+        response = _scene_with_urls(scene, db)
+        db.commit()
+        return response
+    except HTTPException:
+        db.rollback()
+        remove_storage_file(destination)
+        raise
+    except (MediaValidationError, RuntimeError) as exc:
+        db.rollback()
+        remove_storage_file(destination)
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        remove_storage_file(destination)
+        traceback.print_exc()
+        raise HTTPException(500, f"Image upload failed ({type(exc).__name__}: {str(exc)[:300]})") from exc
+
+
+@router.post("/{scene_id}/upload-image", status_code=201)
+async def upload_scene_image(scene_id: int, file: UploadFile = File(...), db: Session = Depends(get_session)):
+    """Add a preserved still variant and select it as this scene's image input."""
+    return await _store_scene_image_upload(scene_id, file, db, end_frame=False)
+
+
+@router.post("/{scene_id}/end-frame/upload", status_code=201)
+async def upload_scene_end_frame(scene_id: int, file: UploadFile = File(...), db: Session = Depends(get_session)):
+    """Pin an uploaded ending image on a route supporting target end frames."""
+    return await _store_scene_image_upload(scene_id, file, db, end_frame=True)
 
 
 @router.post("/{scene_id}/upload-video", status_code=201)

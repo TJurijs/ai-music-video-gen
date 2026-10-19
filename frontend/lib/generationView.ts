@@ -10,7 +10,7 @@ export function isSceneBusy(scene: Scene): boolean {
 
 export function hasResumableVideoJob(jobs: GenerationJob[]): boolean {
   return jobs.some((job) => job.job_type === "video"
-    && (!!job.external_id || (job.provider === "heygen" && !!job.request_json))
+    && (!!job.external_id || (["heygen", "fal"].includes(job.provider) && !!job.request_json))
     && job.status === "running" && ["fal", "openrouter", "heygen"].includes(job.provider));
 }
 
@@ -20,6 +20,7 @@ export function videoReadinessReason(scene: Scene, project: Project, models?: Mo
   const model = models.video[scene.video_model];
   if (!model) return "Choose an available model in this scene’s video settings.";
   if (model.available === false) return model.unavailable_reason || "This video model is unavailable. Choose another model.";
+  if (model.fal_kling_mode && (scene.kling_elements || []).some(e => !e.frontal_asset_id || !e.reference_asset_ids.length)) return "Choose a front view and an additional view for each Kling Element in Settings & inputs.";
   const duration = Math.round(scene.audio_end - scene.audio_start);
   const audioSync = usesSongAudio(model, scene.audio_sync_enabled);
   if (!videoDurations(model, audioSync).includes(duration)) return `${model.name} cannot render ${duration}s in this mode. Choose a compatible video model or enable song sync.`;

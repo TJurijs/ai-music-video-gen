@@ -15,7 +15,7 @@ export default function StudioPage() {
     queryFn: () => api.projects.get(projectId),
     refetchInterval: (query) => {
       const data = query.state.data;
-      return data?.scenes?.some(isSceneBusy) || data?.songs?.some((song) => ["generating", "analyzing"].includes(song.status))
+      return data?.scene_plan_claim || data?.scenes?.some(isSceneBusy) || data?.songs?.some((song) => ["generating", "analyzing"].includes(song.status))
         || data?.characters?.some((character) => character.portrait_status === "generating") ? 4000 : 15000;
     },
     retry: false,

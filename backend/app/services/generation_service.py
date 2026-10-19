@@ -38,7 +38,9 @@ from app.services import openrouter, fal_client, heygen, pricing
 from app.services.media_files import remove_storage_file, validate_media
 from app.services.versioning import make_active
 from app.services.scene_timing import active_video_timing_matches
+from app.services.end_frame import target_end_frame, extract_anchor
 from app.services.provider_io import log_provider, RemoteJobFailedError
+from app.services.video_capabilities import SEEDANCE_REFERENCE_LIMIT, validate_reference_count
 
 
 def _sync_scene_pointer(scene: Scene, asset_type: str, file_path: str | None) -> None:
@@ -401,7 +403,12 @@ async def _run_pipeline(
         raise RuntimeError(model_cfg.get("unavailable_reason") or "This video model is unavailable.")
 
     # Decide which video route to take.
+    target_end_frame(scene, model_cfg)
     use_audio_sync = video_uses_audio_input(model_cfg, scene.audio_sync_enabled)
+    if model_cfg.get("fal_kling_mode"):
+        _kling_request_settings(scene, db, model_cfg)
+        if not settings.fal_api_key:
+            raise RuntimeError("FAL_API_KEY is missing. No image or video generation was submitted.")
     if model_cfg.get("provider") == "heygen" and not settings.heygen_api_key.strip():
         raise RuntimeError("HEYGEN_API_KEY is missing. No image or video generation was submitted.")
     if use_audio_sync and model_cfg.get("provider") != "heygen" and not settings.fal_api_key:
@@ -416,6 +423,8 @@ async def _run_pipeline(
         reference_paths, _, _ = _wan_reference_paths(scene, db, allow_missing_still=True)
         for path in reference_paths:
             await asyncio.to_thread(_validate_wan_reference_image, path)
+    if use_audio_sync and model_cfg.get("fal_r2v_model_id") and model_cfg.get("audio_input_mode") != "wan_r2v":
+        _validate_seedance_reference_inputs(scene, db, model_cfg)
 
     # Gen the reference still in BOTH routes (unless one already exists, or
     # we're chaining from the prev scene). In OpenRouter I2V it becomes the
@@ -442,7 +451,9 @@ async def _run_pipeline(
         if _check_cancelled(engine, scene.id):
             raise asyncio.CancelledError()
 
-    if model_cfg.get("provider") == "heygen":
+    if model_cfg.get("fal_kling_mode"):
+        await _generate_video_fal_kling(scene, db, model_cfg, engine=engine)
+    elif model_cfg.get("provider") == "heygen":
         await _generate_video_heygen(scene, db, model_cfg, engine=engine)
     elif use_audio_sync:
         if model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
@@ -482,8 +493,9 @@ async def _generate_image(scene: Scene, db: Session) -> None:
     project = db.get(Project, scene.project_id)
     aspect = project.aspect_ratio if project else "16:9"
 
-    # Find any characters mentioned in the prompt → use their portraits as references
-    ref_paths = _find_character_references(scene, db, prompt)
+    # Scene content decides casting; appended visual-treatment text cannot
+    # silently add portraits that are absent from the editor's input summary.
+    ref_paths = _find_character_references(scene, db)
 
     cost, detail = pricing.image_cost(scene.image_model)
     if ref_paths:
@@ -543,10 +555,13 @@ async def _generate_image(scene: Scene, db: Session) -> None:
         db.add(job); db.commit()
 
 
-def _find_character_references(scene: Scene, db: Session, prompt: str) -> list[str]:
+def _find_character_references(scene: Scene, db: Session) -> list[str]:
     """Return reference image paths for any characters whose name appears in
-    ANY of: the supplied prompt (usually video_prompt), the scene's
-    image_prompt, or its description.
+    ANY of the scene's video_prompt, image_prompt, or description.
+
+    Deliberately read the stored scene content, never a provider prompt that
+    includes project style or generated reference instructions. This matches
+    the editor's visible cast count and keeps visual treatment out of casting.
 
     Why all three: when a scene is rewritten to use "they" / "the trio" /
     "she" in the motion prompt (video_prompt) but still names characters
@@ -564,7 +579,7 @@ def _find_character_references(scene: Scene, db: Session, prompt: str) -> list[s
         select(Character).where(Character.project_id == scene.project_id)
     ).all()
     haystack = " ".join([
-        prompt or "",
+        scene.video_prompt or "",
         scene.image_prompt or "",
         scene.description or "",
     ]).lower()
@@ -642,6 +657,8 @@ async def _resume_openrouter_video_job(
                 "reference_mode": snapshot.get("reference_mode", "frame"),
                 "chained_from": snapshot.get("chained_from"),
                 "resumed": True,
+                "target_end_frame_source_scene_id": snapshot.get("target_end_frame_source_scene_id"),
+                "target_end_frame_path": snapshot.get("target_end_frame_path"),
             },
         )
         job.status = "completed"
@@ -680,6 +697,7 @@ async def _resume_fal_video_job(
     db: Session,
     job: GenerationJob,
     engine=None,
+    *, resumed=True,
 ) -> None:
     """Finish an already-submitted fal job from its persisted queue URLs."""
     snapshot = _job_snapshot(job)
@@ -715,6 +733,10 @@ async def _resume_fal_video_job(
             f"scene_{scene.id}_{uuid.uuid4().hex}.mp4",
         )
         video_url = await _retrieve_video_result(db, job, dest, fetch_url, fal_client.download_file)
+        if snapshot.get("route") == "kling-elements":
+            actual = await asyncio.to_thread(_probe_duration, dest)
+            if actual is None or abs(actual - snapshot["duration"]) > 0.05:
+                raise RuntimeError(f"Kling returned {actual}s for a {snapshot['duration']}s scene. The active video was preserved. Resume retrieves the same provider job without a new render charge.")
         if snapshot.get("route") in ("wan-i2v-audio", "ltx-a2v", "wan-r2v-audio"):
             await asyncio.to_thread(
                 _conform_audio_driven_video_duration, dest, snapshot["duration"],
@@ -741,10 +763,10 @@ async def _resume_fal_video_job(
                 "aspect": snapshot.get("aspect_ratio"),
                 "provider": "fal",
                 "route": route,
-                "audio_synced": True,
-                "audio_reference_used": True,
+                "audio_synced": route != "kling-elements",
+                "audio_reference_used": route != "kling-elements",
                 "reference_mode": (
-                    "frame" if route in ("wan-i2v-audio", "ltx-a2v") else "references"
+                    "frame" if route in ("wan-i2v-audio", "ltx-a2v", "kling-elements") else "references"
                 ),
                 "image_refs": snapshot.get("image_refs"),
                 "char_refs": snapshot.get("char_refs"),
@@ -752,7 +774,9 @@ async def _resume_fal_video_job(
                 "chained_from": snapshot.get("chained_from"),
                 "audio_start": snapshot.get("audio_start", scene.audio_start),
                 "audio_end": snapshot.get("audio_end", scene.audio_end),
-                "resumed": True,
+                "resumed": resumed,
+                "elements": snapshot.get("elements"),
+                "target_end_frame_used": bool(snapshot.get("target_end_frame_path")),
             },
         )
         job.status = "completed"
@@ -780,6 +804,87 @@ async def _resume_fal_video_job(
         db.add(job)
         db.add(scene)
         db.commit()
+
+def _kling_request_settings(scene, db, config):
+    from app.services.kling_elements import resolve_elements, element_prompt
+    if scene.audio_sync_enabled:
+        raise RuntimeError("Kling on fal does not accept uploaded audio references. Turn Audio reference off.")
+    if scene.video_reference_mode != "frame":
+        raise RuntimeError("This Kling workflow combines Elements with first-frame mode. Select First frame.")
+    duration = _exact_video_duration(scene, config)
+    if abs((scene.audio_end - scene.audio_start) - duration) > 0.001:
+        raise RuntimeError("Kling requires a whole-second scene length from 3 to 15s. Change the length explicitly before generating; your scene timing has not been changed.")
+    project = db.get(Project, scene.project_id)
+    aspect = project.aspect_ratio if project else "16:9"
+    if scene.resolution not in config["resolutions"] or aspect not in config["aspects"]:
+        raise RuntimeError(f"{config['name']} requires {', '.join(config['resolutions'])} and a supported project format.")
+    elements = resolve_elements(scene, db)
+    prompt = element_prompt(_append_style(scene.video_prompt or scene.description or "Cinematic shot", db, scene.project_id), elements)
+    target_end_frame(scene, config)
+    return duration, aspect, prompt, elements
+
+
+async def _generate_video_fal_kling(scene, db, config, engine=None):
+    """Submit once, save the exact payload, then use the shared fal recovery path."""
+    from app.services.kling_elements import build_payload
+    duration, aspect, prompt, elements = _kling_request_settings(scene, db, config)
+    first = scene.reference_image_path
+    previous = None
+    if scene.chain_from_prev:
+        previous = db.exec(select(Scene).where(Scene.project_id == scene.project_id, Scene.order == scene.order - 1)).first()
+        if not previous or not active_video_timing_matches(db, previous):
+            raise RuntimeError("Generate the previous scene for its current song timing before chaining.")
+        first = previous.extracted_last_frame_path
+    if not first or not os.path.isfile(first):
+        raise RuntimeError("Kling needs a scene still or the previous rendered final frame.")
+    end = target_end_frame(scene, config)
+    paths = list(dict.fromkeys([first] + ([end] if end else []) + [p for e in elements for p in e["paths"]]))
+    # Decode all selected files locally before uploading or submitting paid work.
+    for path in paths:
+        await asyncio.to_thread(validate_media, path, "image")
+    urls = dict(zip(paths, await asyncio.gather(*(fal_client.upload_file(p) for p in paths))))
+    inputs = [{"frontal_image_url": urls[e["paths"][0]], "reference_image_urls": [urls[p] for p in e["paths"][1:]]} for e in elements]
+    payload = build_payload(config, prompt, duration, urls[first], urls[end] if end else None, inputs)
+    cost, detail = pricing.video_cost(scene.video_model, duration, scene.resolution)
+    snapshot = {"route": "kling-elements", "model_key": scene.video_model, "model_id": config["model_id"],
+                "duration": duration, "resolution": scene.resolution, "aspect_ratio": aspect,
+                "reference_mode": "frame", "char_refs": len(elements), "payload": payload,
+                "elements": [{k: v for k, v in e.items() if k != "paths"} for e in elements],
+                "target_end_frame_path": end, "first_frame_path": first,
+                "chained_from": previous.id if previous else None,
+                "audio_start": scene.audio_start, "audio_end": scene.audio_end}
+    job = _create_job(db, scene, "video", "fal", cost, detail, request_snapshot=snapshot)
+    try:
+        if engine and _check_cancelled(engine, scene.id):
+            raise asyncio.CancelledError()
+        submission = await fal_client.submit(config["model_id"], payload)
+        if not submission.get("request_id"):
+            raise RuntimeError("fal returned no request ID. Check provider history before generating again.")
+        snapshot["submission"] = submission
+        job.external_id = submission["request_id"]
+        job.request_json = json.dumps(snapshot, ensure_ascii=False)
+        job.status = "running"
+        scene.status = "generating_video"
+        scene.openrouter_job_id = job.external_id
+        db.add_all([job, scene]); db.commit()
+    except asyncio.CancelledError as exc:
+        _record_fal_cancellation(job, exc)
+        db.add(job); db.commit()
+        raise
+    except Exception as exc:
+        _record_video_failure(job, exc)
+        if not job.external_id and (isinstance(exc, httpx.RequestError) or not re.search(r"fal submit failed \(4(?!08|29)\d\d\)", str(exc))):
+            # fal has no idempotency key for this API. A lost POST response
+            # cannot justify another paid submission; hold for reconciliation.
+            snapshot["submission_uncertain"] = True
+            job.request_json = json.dumps(snapshot, ensure_ascii=False)
+            job.status = "running"
+            job.error = "Kling submission was not confirmed. Check fal queue history and recover its request URLs before submitting again. " + str(exc)
+        job.completed_at = datetime.utcnow() if job.status == "failed" else None
+        db.add(job); db.commit()
+        raise
+    await _resume_fal_video_job(scene, db, job, engine, resumed=False)
+
 
 async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict, engine=None) -> None:
     scene.status = "generating_video"
@@ -826,7 +931,7 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
             "Switch this scene to Frame mode or turn chaining off."
         )
 
-    char_refs = _find_character_references(scene, db, prompt) if use_character_references else []
+    char_refs = _find_character_references(scene, db) if use_character_references else []
     if use_character_references and not char_refs:
         raise RuntimeError(
             "Character-reference mode needs at least one named cast character "
@@ -838,6 +943,7 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
     # the previous clip's extracted final pixels. Character mode deliberately
     # sends no frame_images, otherwise OpenRouter would ignore the portraits.
     first_frame_path = None if use_character_references else scene.reference_image_path
+    end_frame_path = target_end_frame(scene, model_cfg)
     if scene.chain_from_prev and not use_character_references:
         prev_scene = db.exec(
             select(Scene).where(
@@ -864,6 +970,13 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
             )
         first_frame_path = prev_scene.extracted_last_frame_path
 
+        if end_frame_path:
+            first_frame_path = _storage(scene.project_id, "extracted", f"scene_{scene.id}_start_{uuid.uuid4().hex}.png")
+            await asyncio.to_thread(extract_anchor, prev_scene.video_path, first_frame_path, last=True)
+
+    if end_frame_path and (not first_frame_path or not os.path.isfile(first_frame_path)):
+        raise RuntimeError("An end-frame target also requires a first-frame image.")
+
     # Audio is never sent to this OpenRouter route — the song's audio is muxed
     # in verbatim at assembly time, so model-generated audio would just be
     # overwritten. Pricing reflects video-only (no audio surcharge).
@@ -877,6 +990,8 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
         detail += " + frame mode"
     if scene.chain_from_prev:
         detail += " + chained"
+    if end_frame_path:
+        detail += " + end-frame target"
     request_snapshot = {
         "route": "openrouter-video",
         "model_key": scene.video_model,
@@ -888,6 +1003,19 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
         "char_refs": len(char_refs or []),
         "chained_from": prev_scene.id if scene.chain_from_prev else None,
     }
+    if end_frame_path:
+        with open(first_frame_path, "rb") as source:
+            first_hash = hashlib.sha256(source.read()).hexdigest()
+        with open(end_frame_path, "rb") as source:
+            end_hash = hashlib.sha256(source.read()).hexdigest()
+        request_snapshot.update({
+            "first_frame_path": first_frame_path,
+            "target_end_frame_path": end_frame_path,
+            "target_end_frame_source_scene_id": scene.target_end_frame_source_scene_id,
+            "first_frame_sha256": first_hash,
+            "end_frame_sha256": end_hash,
+            "prompt": prompt,
+        })
     job = _create_job(
         db, scene, "video", "openrouter", cost, detail,
         request_snapshot=request_snapshot,
@@ -908,6 +1036,7 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
                 resolution=resolution,
                 first_frame_path=first_frame_path,
                 reference_image_paths=char_refs,
+                **({"last_frame_path": end_frame_path} if end_frame_path else {}),
             )
             scene.openrouter_job_id = job_id
             job.external_id = job_id
@@ -940,6 +1069,8 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
                 "char_refs": request_snapshot.get("char_refs", len(char_refs or [])),
                 "reference_mode": request_snapshot.get("reference_mode", "frame"),
                 "chained_from": request_snapshot.get("chained_from"),
+                "target_end_frame_source_scene_id": request_snapshot.get("target_end_frame_source_scene_id"),
+                "target_end_frame_path": request_snapshot.get("target_end_frame_path"),
             },
         )
 
@@ -1252,7 +1383,7 @@ def _wan_reference_paths(
             raise RuntimeError("Wan 3.0 song reference needs the previous scene's rendered last frame when chaining is enabled.")
         frame, previous_id = previous.extracted_last_frame_path, previous.id
     has_frame = bool(frame and os.path.isfile(frame))
-    portraits = _find_character_references(scene, db, scene.video_prompt or scene.description or "")
+    portraits = _find_character_references(scene, db)
     paths = list(dict.fromkeys(([frame] if has_frame else []) + portraits))
     # The pipeline creates a scene still before video generation when missing.
     pending_still = allow_missing_still and not has_frame and not scene.chain_from_prev
@@ -1299,6 +1430,23 @@ def _validate_wan_reference_image_content(path: str, size: int, modified: int) -
             raise RuntimeError("Wan 3.0 PNG reference images must be opaque. Flatten the transparent background first.")
 
 
+def _validate_seedance_reference_inputs(scene: Scene, db: Session, model_cfg: dict) -> None:
+    """Validate the actual audio route before paid still generation or submission."""
+    _exact_video_duration(scene, model_cfg)
+    resolutions = model_cfg.get("audio_resolutions") or model_cfg["resolutions"]
+    if scene.resolution not in resolutions:
+        raise RuntimeError(f"{model_cfg['name']} audio mode does not support {scene.resolution}. Choose {', '.join(resolutions)} before generating.")
+    project = db.get(Project, scene.project_id)
+    aspect = project.aspect_ratio if project else "16:9"
+    aspects = model_cfg.get("audio_aspects") or model_cfg["aspects"]
+    if aspect not in aspects:
+        raise RuntimeError(f"{model_cfg['name']} audio mode does not support project aspect {aspect}. Supported aspects: {', '.join(aspects)}.")
+    portraits = _find_character_references(scene, db)
+    # Audio mode always creates a scene still when needed, or uses the
+    # previous clip's final frame. Both consume one reference image slot.
+    validate_reference_count(len(portraits) + 1, SEEDANCE_REFERENCE_LIMIT, model_cfg["name"])
+
+
 async def _generate_video_fal_seedance_audio(
     scene: Scene, db: Session, model_cfg: dict, engine=None,
 ) -> None:
@@ -1329,6 +1477,9 @@ async def _generate_video_fal_reference_audio(
     if resumable:
         await _resume_fal_video_job(scene, db, resumable, engine)
         return
+
+    if not is_wan:
+        _validate_seedance_reference_inputs(scene, db, model_cfg)
 
     fal_model_id = model_cfg["fal_r2v_model_id"]
 
@@ -1385,7 +1536,7 @@ async def _generate_video_fal_reference_audio(
         image_ref_paths.append(scene.reference_image_path)
 
     # 2) Character portraits
-    char_ref_paths = _find_character_references(scene, db, prompt)
+    char_ref_paths = _find_character_references(scene, db)
     image_ref_paths.extend(char_ref_paths)
     n_frame = int(len(image_ref_paths) > len(char_ref_paths))
     previous_scene_id = None
@@ -1404,17 +1555,10 @@ async def _generate_video_fal_reference_audio(
             "go in there as references."
         )
 
-    # fal caps image_urls at 9 — if we'd exceed it, drop excess character
-    # refs (the first-frame source and the FIRST few characters are most
-    # important). Realistically this never trips with our 1-frame + ~3
-    # characters projects.
-    if not is_wan and len(image_ref_paths) > 9:
-        log_provider(
-            f"[fal seedance r2v] capping image_urls at 9 (had "
-            f"{len(image_ref_paths)}); dropping the last "
-            f"{len(image_ref_paths) - 9}"
-        )
-        image_ref_paths = image_ref_paths[:9]
+    # Every selected identity must reach the provider; never discard a
+    # character reference to squeeze an incompatible selection into a job.
+    if not is_wan:
+        validate_reference_count(len(image_ref_paths), SEEDANCE_REFERENCE_LIMIT, model_cfg["name"])
 
     # Slice the scene's audio window from the song. fal needs a public URL
     # so we upload after slicing.
@@ -1715,7 +1859,7 @@ def _heygen_inputs(scene: Scene, db: Session, *, allow_missing_still: bool = Fal
     mode = "reference_to_video" if reference else "image_to_video"
     raw_prompt = scene.video_prompt or scene.description or "Cinematic music video shot"
     prompt = _append_style(raw_prompt, db, scene.project_id)
-    portraits = _find_character_references(scene, db, raw_prompt) if reference else []
+    portraits = _find_character_references(scene, db) if reference else []
     frame = scene.reference_image_path
     if scene.chain_from_prev:
         if reference and not audio:
@@ -1786,7 +1930,7 @@ async def _generate_video_heygen(scene: Scene, db: Session, model_cfg: dict, eng
         "reference_mode": "song" if audio else scene.video_reference_mode,
         "audio_synced": audio, "audio_start": scene.audio_start, "audio_end": scene.audio_end,
         "chained_from": scene.order - 1 if scene.chain_from_prev else None,
-        "char_refs": len(_find_character_references(scene, db, scene.video_prompt or scene.description or "")) if mode == "reference_to_video" else 0,
+        "char_refs": len(_find_character_references(scene, db)) if mode == "reference_to_video" else 0,
         "idempotency_key": str(uuid.uuid4()),
     }
     scene.status = "generating_video"
@@ -1900,7 +2044,13 @@ def _append_style(prompt: str, db: Session, project_id: int) -> str:
         return prompt
     if "[STYLE]" in prompt:
         return prompt
-    return f"{prompt}\n\nVisual style guide (apply throughout): {style}"
+    return (
+        f"{prompt}\n\nVisual treatment only (subordinate to the shot above): {style}\n"
+        "Apply compatible color, texture and lighting cues only. Preserve the shot's "
+        "subject, starting composition, camera direction and destination. Ignore any "
+        "subject, setting or camera instruction in the style guide that conflicts "
+        "with this scene or its supplied frame anchors."
+    )
 
 
 def scene_generation_preflight(
@@ -1957,7 +2107,13 @@ def scene_generation_preflight(
 
     model_cfg = VIDEO_MODELS.get(scene.video_model)
     prompt = scene.video_prompt or scene.description or ""
-    char_refs = _find_character_references(scene, db, prompt)
+    if phase in ("video", "all"):
+        try:
+            if target_end_frame(scene, model_cfg or {}):
+                warnings.append("End-frame target is enabled. Match quality and motion at the join must be checked after rendering.")
+        except RuntimeError as exc:
+            errors.append(str(exc))
+    char_refs = _find_character_references(scene, db)
     audio_sync = bool(model_cfg and video_uses_audio_input(model_cfg, scene.audio_sync_enabled))
     character_mode = bool(
         model_cfg
@@ -2018,7 +2174,7 @@ def scene_generation_preflight(
                     "the scene length."
                 )
             if resolution != scene.resolution:
-                if model_cfg.get("provider") == "heygen" or (audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v")):
+                if model_cfg.get("provider") == "heygen" or audio_sync:
                     errors.append(
                         f"{model_cfg['name']} does not support {scene.resolution} in this mode. "
                         f"Choose {', '.join(supported_res)} before generating."
@@ -2030,11 +2186,12 @@ def scene_generation_preflight(
 
             project = db.get(Project, scene.project_id)
             aspect = project.aspect_ratio if project else "16:9"
-            if aspect not in (model_cfg.get("aspects") or [aspect]):
-                if model_cfg.get("provider") == "heygen" or (audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v")):
+            supported_aspects = (model_cfg.get("audio_aspects") if audio_sync else None) or model_cfg.get("aspects") or [aspect]
+            if aspect not in supported_aspects:
+                if model_cfg.get("provider") == "heygen" or audio_sync:
                     errors.append(
                         f"{model_cfg['name']} song sync does not support project aspect {aspect}. "
-                        f"Supported aspects: {', '.join(model_cfg.get('aspects', []))}."
+                        f"Supported aspects: {', '.join(supported_aspects)}."
                     )
                 else:
                     warnings.append(
@@ -2048,7 +2205,16 @@ def scene_generation_preflight(
                     "accept reference audio; the OpenRouter video-only route will be used."
                 )
 
-            if model_cfg.get("provider") == "heygen":
+            if model_cfg.get("fal_kling_mode"):
+                provider, route = "fal", "kling-elements"
+                if not settings.fal_api_key:
+                    errors.append("FAL_API_KEY is missing; Kling video generation cannot be submitted.")
+                try:
+                    _kling_request_settings(scene, db, model_cfg)
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+                video_cost_estimate, _ = pricing.video_cost(scene.video_model, duration, resolution)
+            elif model_cfg.get("provider") == "heygen":
                 provider = "heygen"
                 route = "heygen-reference-audio" if audio_sync else "heygen-references" if character_mode else "heygen-frame"
                 if not settings.heygen_api_key.strip():
@@ -2138,6 +2304,11 @@ def scene_generation_preflight(
                         "Song sync uses the scene still or chained first frame; separate character portraits are not sent."
                     )
             elif audio_sync:
+                if model_cfg.get("fal_r2v_model_id") and model_cfg.get("audio_input_mode") != "wan_r2v":
+                    try:
+                        _validate_seedance_reference_inputs(scene, db, model_cfg)
+                    except RuntimeError as exc:
+                        errors.append(str(exc))
                 if model_cfg.get("audio_input_mode") == "wan_r2v":
                     for validate in (
                         lambda: _wan_reference_request_settings(scene, db, model_cfg),
@@ -2247,7 +2418,7 @@ def _find_resumable_video_job(
             GenerationJob.provider.in_([provider] if provider else ["openrouter", "fal", "heygen"]),
             GenerationJob.status == "running",
             or_(GenerationJob.external_id.isnot(None), and_(
-                GenerationJob.provider == "heygen", GenerationJob.request_json.isnot(None),
+                GenerationJob.provider.in_(["heygen", "fal"]), GenerationJob.request_json.isnot(None),
             )),
         )
         .order_by(GenerationJob.id.desc())

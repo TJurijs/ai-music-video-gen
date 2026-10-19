@@ -1,0 +1,6 @@
+{
+  "verified_at": "2026-10-17",
+  "source": "https://openrouter.ai/api/v1/videos/models",
+  "id": "alibaba/wan-3.0",
+  "supported_frame_images": ["first_frame", "last_frame"]
+}

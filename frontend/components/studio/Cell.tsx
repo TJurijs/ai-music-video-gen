@@ -1,6 +1,6 @@
 "use client";
-import { ReactNode } from "react";
-import { Check, Loader2, AlertCircle, Circle, ChevronDown } from "lucide-react";
+import { ReactNode, useEffect, useState } from "react";
+import { Check, Loader2, AlertCircle, Circle } from "lucide-react";
 
 export type CellStatus = "locked" | "ready" | "running" | "complete" | "error" | "skipped";
 
@@ -10,7 +10,6 @@ interface Props {
   subtitle?: string;
   status: CellStatus;
   expanded: boolean;
-  onToggle: () => void;
   children: ReactNode;
   badge?: ReactNode;
   optional?: boolean;
@@ -35,31 +34,23 @@ const STATUS_ICON: Record<CellStatus, ReactNode> = {
 };
 
 export default function Cell({
-  step, title, subtitle, status, expanded, onToggle, children, badge, optional,
+  step, title, subtitle, status, expanded, children, badge, optional,
 }: Props) {
   const locked = status === "locked";
+  // Keep a visited workspace mounted so tab navigation preserves drafts and
+  // in-flight planning. Only the selected workflow stage is visible.
+  const [visited, setVisited] = useState(expanded);
+  useEffect(() => { if (expanded) setVisited(true); }, [expanded]);
 
   return (
     <section
       id={`cell-${step}`}
+      hidden={!expanded}
       className={`relative scroll-mt-24 rounded-2xl border transition-all ${
         locked ? "border-white/5 opacity-50" : "border-white/10 bg-surface-1"
       } ${expanded ? "shadow-2xl shadow-black/40" : ""}`}
     >
-      {/* Step connector line */}
-      {step > 1 && (
-        <div className="absolute -top-6 left-7 w-px h-6 bg-white/10" aria-hidden />
-      )}
-
-      <button
-        onClick={onToggle}
-        disabled={locked}
-        aria-expanded={expanded && !locked}
-        aria-controls={`cell-content-${step}`}
-        className={`w-full flex items-center gap-4 px-5 py-4 text-left transition-colors ${
-          locked ? "cursor-not-allowed" : "hover:bg-white/[0.02]"
-        }`}
-      >
+      <header className="flex w-full items-center gap-4 px-5 py-5 text-left">
         {/* Step indicator circle */}
         <div
           className={`shrink-0 w-9 h-9 rounded-full border flex items-center justify-center font-semibold text-xs ${STATUS_RING[status]}`}
@@ -80,20 +71,12 @@ export default function Cell({
             )}
             {badge}
           </div>
-          {subtitle && <p className="text-xs text-zinc-500 mt-0.5 truncate">{subtitle}</p>}
+          {subtitle && <p className="text-sm text-zinc-400 mt-1">{subtitle}</p>}
         </div>
 
-        {/* Chevron */}
-        {!locked && (
-          <ChevronDown
-            className={`w-4 h-4 text-zinc-500 shrink-0 transition-transform ${
-              expanded ? "rotate-180" : ""
-            }`}
-          />
-        )}
-      </button>
+      </header>
 
-      {expanded && !locked && (
+      {(expanded || visited) && !locked && (
         <div id={`cell-content-${step}`} className="px-3 sm:px-5 pb-5 pt-1 border-t border-white/5">{children}</div>
       )}
     </section>

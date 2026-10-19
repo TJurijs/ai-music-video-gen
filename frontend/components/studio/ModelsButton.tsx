@@ -25,10 +25,10 @@ export default function ModelsButton({ project, scenes = [] }: { project?: Proje
     <button ref={button} type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-violet-400/40 hover:bg-violet-500/10">
       <BookOpen className="h-3.5 w-3.5 text-violet-300" />Models
     </button>
-    {open && <dialog ref={dialog} aria-labelledby="models-title" aria-describedby="models-description" onCancel={(event) => { event.preventDefault(); setOpen(false); }} onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }} className="m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-6xl overflow-hidden rounded-2xl border border-white/10 bg-surface-2 p-0 text-white shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
+    {open && <dialog ref={dialog} aria-labelledby="models-title" aria-describedby="models-description" onCancel={(event) => { event.preventDefault(); setOpen(false); }} onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }} className="m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-[90rem] overflow-hidden rounded-2xl border border-white/10 bg-surface-2 p-0 text-white shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
       <div className="flex max-h-[90dvh] flex-col">
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
-          <div><h2 id="models-title" className="text-base font-semibold">Your video models</h2><p id="models-description" className="mt-1 text-xs text-zinc-400">Used and manually added models. Compare here; choose model, length and quality on each scene.</p></div>
+          <div><h2 id="models-title" className="text-lg font-semibold">Models & capabilities</h2><p id="models-description" className="mt-1 text-xs text-zinc-400">One row per model. Combine input filters to find a mode that supports your shot.</p></div>
           <button type="button" aria-label="Close model comparison" onClick={() => setOpen(false)} className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/5 hover:text-white"><X className="h-5 w-5" /></button>
         </div>
         <div className="overflow-y-auto overscroll-contain p-5 sm:p-6">

@@ -1,6 +1,6 @@
 "use client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Image as ImageIcon, Video, Square, Trash2, Link2, Download, Wand2, Loader2, X, Users, ImageOff, AlertCircle } from "lucide-react";
+import { Image as ImageIcon, Video, Square, Trash2, Link2, Download, Wand2, Loader2, X, Users, ImageOff, AlertCircle, MoreHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -9,13 +9,12 @@ import { hasResumableVideoJob, isSceneBusy, videoReadinessReason } from "@/lib/g
 import Lightbox from "../../Lightbox";
 import ScenePreview from "./ScenePreview";
 import DescriptionWithPromptTooltip from "./DescriptionWithPromptTooltip";
-import CharacterRefsBadge from "./CharacterRefsBadge";
 import { StatusPill, ExpandedBadge, SceneErrorBanner } from "./SceneStatus";
 import FrameSlot from "./FrameSlot";
-import SplitGenerateButton from "./SplitGenerateButton";
 import SceneVideoSettings from "./SceneVideoSettings";
+import StillReferenceInputs from "./StillReferenceInputs";
 import { fmt, fmtCost, textMentionsCharacter } from "./shared";
-import { audioUsesFirstFrame, usesSongAudio, videoProvider, videoProviderLabel } from "@/lib/videoModels";
+import { audioUsesFirstFrame, usesSongAudio, videoProvider } from "@/lib/videoModels";
 
 export default function SceneGenRow({
   scene, models, song, sceneCost, sceneJobs, onRefresh, generationDisabled = false, onSettingsDirtyChange,
@@ -78,6 +77,11 @@ export default function SceneGenRow({
     onSuccess: onRefresh,
     onError: (error) => setActionError((error as Error).message),
   });
+  const uploadImage = useMutation({
+    mutationFn: (file: File) => api.scenes.uploadImage(scene.id, file),
+    onSuccess: onRefresh,
+    onError: (error) => setActionError(error.message),
+  });
   const activatePrompt = useMutation({
     mutationFn: (versionId: number) => api.scenes.activatePrompt(scene.id, versionId),
     onSuccess: onRefresh,
@@ -90,13 +94,6 @@ export default function SceneGenRow({
   });
   const [showPreview, setShowPreview] = useState(false);
   const [showImage, setShowImage] = useState(false);
-
-  const updateModel = useMutation({
-    mutationFn: (data: { video_model?: string; image_model?: string; resolution?: string; chain_from_prev?: boolean; audio_sync_enabled?: boolean; video_reference_mode?: "frame" | "character" }) =>
-      api.scenes.update(scene.id, data),
-    onSuccess: onRefresh,
-    onError: (error) => setActionError((error as Error).message),
-  });
 
   // Vision-grounded continuation prompt. Generates video + image prompts for
   // this chained scene by feeding the LLM the PREV scene's actual last frame
@@ -118,17 +115,7 @@ export default function SceneGenRow({
     mutationFn: () => api.scenes.chainToNext(scene.id),
     onSuccess: onRefresh,
   });
-  // Disconnect path: flip chain_from_prev=false on the NEXT scene (not this
-  // one). Doesn't delete the next scene — the user can still keep it as a
-  // free-standing scene with its own first_frame.
-  const unchainNext = useMutation({
-    mutationFn: (nextSceneId: number) =>
-      api.scenes.update(nextSceneId, { chain_from_prev: false } as any),
-    onSuccess: onRefresh,
-  });
-  const chainNextErr =
-    (chainNext.error instanceof Error ? chainNext.error.message : null) ||
-    (unchainNext.error instanceof Error ? unchainNext.error.message : null);
+  const chainNextErr = chainNext.error instanceof Error ? chainNext.error.message : null;
 
   // A scene is already busy as soon as the backend claims it. The worker may
   // not have advanced the public status from "pending" yet, so relying only on
@@ -173,15 +160,18 @@ export default function SceneGenRow({
   const nextVideoProvider = videoProvider(videoModelCfg, audioSyncActive);
   // Show the same named portraits used by preflight; route readiness is shared with bulk generation.
   const referenceHaystack = `${scene.video_prompt || ""} ${scene.image_prompt || ""} ${scene.description || ""}`.toLowerCase();
-  const passedCharacterReferences = (project?.characters || []).filter((character) => {
+  const namedReferenceCharacters = (project?.characters || []).filter((character) => {
     const name = (character.name || "").toLowerCase().trim();
     const named = textMentionsCharacter(referenceHaystack, name);
-    return named && !!character.reference_image_url;
+    return named;
   });
+  const passedCharacterReferences = namedReferenceCharacters.filter(character => !!character.reference_image_url);
   const resumable = !isRunning && hasResumableVideoJob(sceneJobs);
   const videoBlockedReason = project ? videoReadinessReason(scene, project, models) : "Refreshing project settings…";
   const canGenerateVideo = resumable || !videoBlockedReason;
-  const actionBusy = generationDisabled || generate.isPending || checkingPreflight || isRunning || updateModel.isPending || settingsSaving;
+  const actionBusy = generationDisabled || generate.isPending || checkingPreflight || isRunning || settingsSaving
+    || uploadImage.isPending || uploadVideo.isPending || activate.isPending || deleteAsset.isPending || clearScene.isPending || deleteScene.isPending
+    || activatePrompt.isPending || deletePrompt.isPending || continuationPrompt.isPending || chainNext.isPending;
   const imageUnavailable = models?.image[scene.image_model]?.available === false || !models?.image[scene.image_model];
 
   const activeVideoAsset = videoAssets.find((a) => a.is_active);
@@ -261,11 +251,11 @@ export default function SceneGenRow({
       isRunning ? "border-accent/40" : "border-white/5"
     }`}>
       {/* Top row: scene #, time, status, description, action buttons */}
-      <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-white/5">
-        <span className="text-[10px] font-mono text-zinc-500 shrink-0 w-6 text-center">
-          #{scene.order}
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-white/5">
+        <span className="text-xs font-semibold text-zinc-200 shrink-0">
+          Scene {scene.order}
         </span>
-        <span className="text-[10px] font-mono text-zinc-500 shrink-0 w-20">
+        <span className="text-[11px] font-mono text-zinc-400 shrink-0">
           {fmt(scene.audio_start)}–{fmt(scene.audio_end)}
         </span>
         <StatusPill status={scene.cancel_requested ? "stopping" : hasGenerationClaim && !["generating_image", "generating_video"].includes(scene.status) ? "queued" : scene.status} />
@@ -288,42 +278,19 @@ export default function SceneGenRow({
           audioInputMode={videoModelCfg?.audio_input_mode}
           videoProvider={nextVideoProvider}
         />
-        {/* "Chain to next" icon. Click meanings:
-              - No next scene exists → creates scene N+1 (empty prompts,
-                chained, inheriting model settings). The user then fills its
-                prompts via the wand button on that new row.
-              - Next scene exists, NOT chained → flips chain on.
-              - Next scene exists, chained → flips chain off (does NOT
-                delete the next scene — to delete it, use its row's trash).
-            Active styling indicates "next clip continues from this one".
-            Always visible (including on scene 1 — that's how you build the
-            chain in the first place). */}
-        <button
-          onClick={() => {
-            if (nextChainedFromHere && nextScene) {
-              unchainNext.mutate(nextScene.id);
-            } else {
-              chainNext.mutate();
-            }
-          }}
-          disabled={actionBusy || (!!nextScene && isSceneBusy(nextScene)) || chainNext.isPending || unchainNext.isPending}
-          className={`shrink-0 p-1 rounded transition-colors ${
-            nextChainedFromHere
-              ? "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 ring-1 ring-emerald-500/40"
-              : "text-zinc-500 hover:text-emerald-300"
-          } disabled:opacity-50`}
-          title={
-            nextChainedFromHere
-              ? `Scene #${(nextScene?.order ?? scene.order + 1)} continues from this scene's last frame — click to disconnect (leaves scene #${nextScene?.order} in place but it stops using your last frame).`
-              : nextScene
-                ? `Connect this scene to scene #${nextScene.order}: its first frame will become this scene's actual last rendered frame (seamless handoff). Click to enable.`
-                : `Add scene #${scene.order + 1} chained to this one. Creates an empty next scene that picks up exactly where this one ends. You'll fill its prompts with the wand button on that new row.`
-          }
+        {/* Existing links are edited on the receiving scene, beside its source image. */}
+        {nextChainedFromHere && <a href={`#scene-${nextScene.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300 hover:underline" title={`Scene ${nextScene.order} uses this video’s final image. Change its source in Settings & inputs.`}><Link2 className="h-3.5 w-3.5" /> Continues into {nextScene.order}</a>}
+        {!nextScene && <button type="button"
+          onClick={() => chainNext.mutate()}
+          disabled={actionBusy || settingsDirty}
+          className="inline-flex items-center gap-1.5 shrink-0 px-2 py-1.5 rounded-lg text-[11px] text-zinc-400 transition-colors hover:bg-white/5 hover:text-emerald-300 disabled:opacity-50"
+          title={`Add scene ${scene.order + 1} using this scene’s final frame. Its prompts can then be written with Write continuation.`}
         >
           {chainNext.isPending
             ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
             : <Link2 className="w-3.5 h-3.5" />}
-        </button>
+          Add continuation
+        </button>}
         {/* Vision-grounded continuation prompt — populates THIS scene's
             prompts using the PREV scene's actual rendered last frame. Only
             meaningful when this scene is chained from prev AND prev's video
@@ -333,41 +300,40 @@ export default function SceneGenRow({
         {chainActive && hasChainFrame && (
           <button
             onClick={() => continuationPrompt.mutate()}
-            disabled={continuationPrompt.isPending || isRunning}
-            className="shrink-0 p-1 rounded transition-colors text-zinc-500 hover:text-violet-300 disabled:opacity-50"
+            disabled={continuationPrompt.isPending || actionBusy || settingsDirty}
+            className="inline-flex items-center gap-1.5 shrink-0 px-2 py-1.5 text-[11px] rounded-lg transition-colors text-zinc-400 hover:bg-white/5 hover:text-violet-300 disabled:opacity-50"
             title={
-              `Generate this scene's video & image prompts from the actual last frame of scene #${prevScene?.order ?? scene.order - 1}'s video. ` +
-              `The LLM sees that frame and writes motion that flows from it — so the character won't teleport or change direction. ` +
+              `Write a video prompt using the saved brief and the final frame of scene ${prevScene?.order ?? scene.order - 1}. ` +
+              `The image is treated as an opening anchor or a composition reference according to this model's input mode. ` +
               (scene.video_prompt
-                ? "OVERWRITES the current prompts (saved to version history)."
+                ? "Creates a new active prompt version; the previous prompt stays in history."
                 : "Fills in the empty prompts so you can generate video next.")
             }
           >
             {continuationPrompt.isPending
               ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
               : <Wand2 className="w-3.5 h-3.5" />}
+            Write continuation
           </button>
         )}
+        {isRunning && (
+          <button type="button" onClick={() => cancel.mutate()} disabled={cancel.isPending || scene.cancel_requested} className="flex shrink-0 items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/15 px-3 py-2 text-xs text-red-300 hover:bg-red-500/30 disabled:opacity-50">
+            <Square className="h-3.5 w-3.5" />{scene.cancel_requested ? "Stopping…" : "Stop generation"}
+          </button>
+        )}
+        <details className="relative ml-auto" onKeyDown={event => { if (event.key === "Escape") event.currentTarget.open = false; }}>
+          <summary className="flex cursor-pointer list-none items-center gap-1 rounded-lg border border-white/10 px-2 py-1.5 text-[11px] text-zinc-400 hover:bg-white/5" aria-label={`More actions for scene ${scene.order}`}><MoreHorizontal className="h-4 w-4" /> More</summary>
+          <div className="absolute right-0 top-full z-30 mt-2 w-52 space-y-1 rounded-xl border border-white/15 bg-surface-2 p-2 shadow-xl">
         {song && (
           <a
             href={api.scenes.audioChunkUrl(scene.id)}
             download
-            className="shrink-0 p-1 rounded text-zinc-500 hover:text-fuchsia-300 transition-colors"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs text-zinc-300 hover:bg-white/5"
             title={`Download this scene's audio segment (${fmt(scene.audio_start)}–${fmt(scene.audio_end)}, sliced from the song). Use it to test models in their web UI with the exact audio our backend would send.`}
           >
             <Download className="w-3.5 h-3.5" />
+            Download song segment
           </a>
-        )}
-        {isRunning && (
-          <button
-            onClick={() => cancel.mutate()}
-            disabled={cancel.isPending || scene.cancel_requested}
-            className="text-xs px-2 py-1 bg-red-500/15 hover:bg-red-500/30 text-red-300 border border-red-500/30 rounded transition-colors disabled:opacity-50 flex items-center gap-1 shrink-0"
-            title="Stop generation"
-          >
-            <Square className="w-3 h-3" />
-            {scene.cancel_requested ? "Stopping..." : "Stop"}
-          </button>
         )}
         {!isRunning && (hasImage || hasVideo || (scene.assets?.length || 0) > 0) && (
           <button
@@ -381,11 +347,12 @@ export default function SceneGenRow({
                 clearScene.mutate();
               }
             }}
-            disabled={clearScene.isPending}
-            className="text-zinc-600 hover:text-red-400 p-1 rounded transition-colors disabled:opacity-50 shrink-0"
+            disabled={actionBusy || settingsDirty}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs text-zinc-300 hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
             title="Clear all generated assets for this scene (keeps description and prompts so you can regenerate)"
           >
             <Trash2 className="w-3.5 h-3.5" />
+            Clear generated assets
           </button>
         )}
         {/* Full scene delete — removes the row itself, all its assets, all
@@ -416,8 +383,8 @@ export default function SceneGenRow({
                 deleteScene.mutate();
               }
             }}
-            disabled={deleteScene.isPending}
-            className="text-zinc-600 hover:text-red-400 p-1 rounded transition-colors disabled:opacity-50 shrink-0"
+            disabled={actionBusy || settingsDirty}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs text-red-300 hover:bg-red-500/10 disabled:opacity-50"
             title={
               nextChainedFromHere
                 ? `Delete scene #${scene.order} entirely. Also unlinks scene #${nextScene?.order} (its chain to this scene will clear).`
@@ -425,8 +392,11 @@ export default function SceneGenRow({
             }
           >
             <X className="w-3.5 h-3.5" />
+            Delete scene
           </button>
         )}
+          </div>
+        </details>
       </div>
 
       {models && <SceneVideoSettings scene={scene} project={project} models={models} disabled={actionBusy} onRefresh={onRefresh} onError={setActionError} onDirtyChange={setSettingsDirty} onSavingChange={setSettingsSaving} />}
@@ -443,7 +413,7 @@ export default function SceneGenRow({
           <span className="font-medium">Next step: </span>{videoBlockedReason}
         </div>
       )}
-      {!isRunning && imageUnavailable && models && <p className="mx-3 mt-2 rounded-md border border-amber-700/40 px-2.5 py-2 text-xs text-amber-300">{models.image[scene.image_model]?.unavailable_reason || "The selected image model is unavailable."} Choose a different model using the arrow beside Generate still.</p>}
+      {!isRunning && imageUnavailable && models && <p className="mx-3 mt-2 rounded-md border border-amber-700/40 px-2.5 py-2 text-xs text-amber-300">{models.image[scene.image_model]?.unavailable_reason || "The selected image model is unavailable."} Choose a different still image model in Settings & inputs.</p>}
       {resumable && <p className="mx-3 mt-2 rounded-md border border-sky-700/40 bg-sky-900/15 px-2.5 py-2 text-xs text-sky-200">A submitted video job can be resumed. Check its result before starting another render.</p>}
       {checkingPreflight && <p role="status" className="mx-3 mt-2 text-xs text-zinc-400">Checking settings and estimated cost…</p>}
       {actionError && (
@@ -479,24 +449,23 @@ export default function SceneGenRow({
             {chainNextErr.length > 300 ? chainNextErr.slice(0, 300) + "…" : chainNextErr}
           </div>
           <button
-            onClick={() => { chainNext.reset(); unchainNext.reset(); }}
+            onClick={() => chainNext.reset()}
             className="text-amber-400/60 hover:text-amber-200 shrink-0"
             title="Dismiss"
           >✕</button>
         </div>
       )}
-      {/* Frame slots — reference still | video clip. Scenes are independent
-          shots joined by hard cuts at assembly, so there's no last-frame anchor. */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2">
+      {/* Saved inputs and rendered output remain visible while settings are collapsed. */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3">
         {characterReferenceMode ? (
-          <div className="bg-surface-3 rounded-md border border-violet-500/30 p-1.5 flex flex-col gap-1.5">
+          <div className="bg-surface-3 rounded-xl border border-violet-500/25 p-3 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-medium text-text-secondary flex items-center gap-1">
+              <span className="text-xs font-medium text-text-secondary flex items-center gap-1.5">
                 <Users className="w-3 h-3 text-violet-400" />
                 Character references
               </span>
-              <span className="text-[8px] font-semibold tracking-wide text-violet-300 bg-violet-500/10 border border-violet-500/25 rounded px-1 py-0.5">
-                CHARACTER MODE
+              <span className="text-[10px] text-violet-300 bg-violet-500/10 border border-violet-500/25 rounded px-1.5 py-0.5">
+                {passedCharacterReferences.length} portrait{passedCharacterReferences.length === 1 ? "" : "s"}
               </span>
             </div>
 
@@ -506,7 +475,7 @@ export default function SceneGenRow({
                   <ImageOff className="w-3.5 h-3.5 shrink-0" />
                   No first frame is sent
                 </div>
-                <p className="text-[9px] leading-relaxed text-text-muted mt-1">
+                <p className="text-xs leading-relaxed text-zinc-400 mt-1">
                   The opening composition comes from the video prompt. Identity comes from the portraits below.
                 </p>
               </div>
@@ -524,12 +493,12 @@ export default function SceneGenRow({
                         alt=""
                         className="w-6 h-6 rounded-full object-cover border border-violet-400/30"
                       />
-                      <span className="text-[9px] font-medium text-violet-200">{character.name}</span>
+                      <span className="text-xs font-medium text-violet-200">{character.name}</span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="flex items-start gap-1.5 text-[9px] leading-relaxed text-amber-300">
+                <div className="flex items-start gap-1.5 text-xs leading-relaxed text-amber-300">
                   <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
                   Name a character with a portrait in the scene prompt before generating.
                 </div>
@@ -537,7 +506,7 @@ export default function SceneGenRow({
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <p className="text-[8px] leading-relaxed text-text-muted">
+              <p className="text-[11px] leading-relaxed text-zinc-400">
                 {passedCharacterReferences.length > 0
                   ? `${passedCharacterReferences.length} portrait${passedCharacterReferences.length === 1 ? "" : "s"} will be sent; the saved still is bypassed.`
                   : "Video generation stays disabled until a matching portrait is found."}
@@ -546,7 +515,7 @@ export default function SceneGenRow({
                 <button
                   type="button"
                   onClick={() => setShowImage(true)}
-                  className="shrink-0 text-[8px] text-text-secondary hover:text-text-primary underline underline-offset-2"
+                  className="shrink-0 text-[11px] text-text-secondary hover:text-text-primary underline underline-offset-2"
                   title="View the saved still; it will not be sent in Character mode"
                 >
                   View saved still
@@ -567,11 +536,20 @@ export default function SceneGenRow({
               || activeImg.model_used
               || null;
           })()}
-          renderedProvider="openrouter"
+          renderedProvider={(() => {
+            const asset = imageAssets.find(item => item.is_active);
+            if (!asset) return null;
+            try { return asset.metadata_json ? JSON.parse(asset.metadata_json).provider || "openrouter" : "openrouter"; }
+            catch { return "openrouter"; }
+          })()}
           nextModelLabel={models?.image?.[scene.image_model]?.name || scene.image_model}
           nextProvider="openrouter"
           renderedResolution={null}
           nextResolution={null}
+          disabled={actionBusy || settingsDirty}
+          onUpload={(file) => uploadImage.mutate(file)}
+          uploadLabel={chainActive ? "Upload a scene image and use it instead of the previous scene’s final frame" : "Upload a first frame or scene reference image"}
+          uploading={uploadImage.isPending}
           onOpenLightbox={() => {
             // The slot shows either the scene's own rendered still OR the
             // chained prev-scene's extracted last frame. Use whichever is
@@ -600,26 +578,12 @@ export default function SceneGenRow({
               ? `Download the chained first frame (scene #${prevScene?.order ?? scene.order - 1}'s extracted last frame)`
               : "Download this scene's reference still"
           }
+          inputSummary={!chainActive && project ? <StillReferenceInputs references={namedReferenceCharacters} sceneOrder={scene.order} /> : undefined}
           actionButton={
-            <SplitGenerateButton
-              label={imageAssets.length > 0 ? "New still" : "Generate still"}
-              icon={<ImageIcon className="w-3 h-3" />}
-              running={scene.status === "generating_image"}
-              disabled={actionBusy || settingsDirty || imageUnavailable}
-              modelDisabled={actionBusy || settingsDirty}
-              currentModel={scene.image_model}
-              options={models?.image ? Object.entries(models.image).map(([k, m]) => ({ key: k, label: m.name, disabled: m.available === false, reason: m.unavailable_reason })) : []}
-              onClickMain={() => runSingleGeneration("image", hasImage)}
-              onPickModel={(key) => updateModel.mutate({ image_model: key })}
-              colorClasses="bg-blue-500/15 hover:bg-blue-500/30 text-blue-300 border-blue-500/30"
-              title={audioSyncActive && !audioUsesFrame
-                ? imageAssets.length > 0
-                  ? `Generate another image variant — sent to ${videoModelCfg?.name || "the video model"} on ${videoProviderLabel(nextVideoProvider)} alongside character portraits as a reference.`
-                  : "Generate a reference still — audio-reference mode uses it for composition, not as an exact first frame."
-                : imageAssets.length > 0
-                  ? "Generate another image variant — keeps prior versions"
-                  : "Generate reference still"}
-            />
+            chainActive ? <p className="px-1 text-[11px] leading-relaxed text-zinc-400">Source: scene {prevScene?.order ?? scene.order - 1}. Change it in Settings & inputs, or upload a replacement image.</p>
+            : <button type="button" disabled={actionBusy || settingsDirty || imageUnavailable} onClick={() => runSingleGeneration("image", hasImage)} className="inline-flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/15 px-3 py-2 text-xs text-blue-300 hover:bg-blue-500/25 disabled:opacity-50">
+              {scene.status === "generating_image" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}{imageAssets.length > 0 ? "New still" : "Generate still"}
+            </button>
           }
         />
         )}
@@ -641,6 +605,7 @@ export default function SceneGenRow({
           nextModelLabel={models?.video?.[scene.video_model]?.name || scene.video_model}
           nextProvider={nextVideoProvider}
           nextResolution={scene.resolution}
+          disabled={actionBusy || settingsDirty}
           onDownloadUrl={hasVideo ? scene.video_url : null}
           onDownloadLabel="Download the active video"
           onUpload={(f) => uploadVideo.mutate(f)}
@@ -669,15 +634,6 @@ export default function SceneGenRow({
           }
         />
       </div>
-
-      <CharacterRefsBadge
-        scene={scene}
-        disabled={actionBusy || settingsDirty}
-        onModeChange={(video_reference_mode) => updateModel.mutate({
-          video_reference_mode,
-          audio_sync_enabled: false,
-        })}
-      />
 
       {showPreview && hasVideo && (
         <ScenePreview scene={scene} song={song} onClose={() => setShowPreview(false)} />

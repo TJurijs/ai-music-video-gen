@@ -48,6 +48,8 @@ class ProjectCreate(BaseModel):
 
 class ProjectUpdate(BaseModel):
     default_image_model: Optional[str] = None
+    default_video_model: Optional[str] = None
+    default_video_resolution: Optional[str] = None
     name: Optional[str] = None
     description: Optional[str] = None
     style: Optional[str] = None
@@ -84,7 +86,8 @@ def list_projects(db: Session = Depends(get_session)):
 
 @router.post("", status_code=201)
 def create_project(data: ProjectCreate, db: Session = Depends(get_session)):
-    project = Project(**data.model_dump(), default_image_model=settings.default_image_model)
+    project = Project(**data.model_dump(), default_image_model=settings.default_image_model,
+                      default_video_model=settings.default_video_model)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -150,6 +153,10 @@ def update_project(project_id: int, data: ProjectUpdate, db: Session = Depends(g
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
+    if project.scene_plan_claim:
+        raise HTTPException(409, "Scene planning is running. Wait for the current batch before changing the brief, visual style or generation defaults.")
+    payload = data.model_dump(exclude_none=True)
+    scene_updates = {}
     if data.default_image_model is not None:
         from app.services.image_models import validate_image_model
         from app.routers.scenes import _ensure_scene_idle
@@ -158,9 +165,32 @@ def update_project(project_id: int, data: ProjectUpdate, db: Session = Depends(g
         for scene in inherited:
             _ensure_scene_idle(scene, db)
         for scene in inherited:
-            scene.image_model = data.default_image_model
-            db.add(scene)
-    for k, v in data.model_dump(exclude_none=True).items():
+            scene_updates[scene.id] = (scene, {"image_model": data.default_image_model})
+    if {"default_video_model", "default_video_resolution", "aspect_ratio"}.intersection(payload):
+        from app.services.video_defaults import validate_video_defaults, apply_video_settings
+        from app.routers.scenes import _ensure_scene_idle, _validate_video_settings
+        candidate_project = project.model_copy(update=payload)
+        validate_video_defaults(candidate_project.default_video_model,
+                                candidate_project.default_video_resolution,
+                                candidate_project.aspect_ratio)
+        if {"default_video_model", "default_video_resolution"}.intersection(payload):
+            inherited = db.exec(select(Scene).where(Scene.project_id == project_id, Scene.video_model_override == False)).all()  # noqa: E712
+            for scene in inherited:
+                _ensure_scene_idle(scene, db, include_remote_job=True)
+                patch = {"video_model_override": False}
+                apply_video_settings(scene, patch, db, project_override=candidate_project)
+                try:
+                    _validate_video_settings(scene, patch, db, project_override=candidate_project)
+                except HTTPException as exc:
+                    raise HTTPException(exc.status_code, f"Scene {scene.order} follows the project defaults: {exc.detail} Set a scene override first or choose compatible defaults.") from exc
+                previous = scene_updates.get(scene.id, (scene, {}))[1]
+                scene_updates[scene.id] = (scene, {**previous, **patch})
+    # Validate the entire change before applying any scene updates.
+    for scene, patch in scene_updates.values():
+        for key, value in patch.items():
+            setattr(scene, key, value)
+        db.add(scene)
+    for k, v in payload.items():
         setattr(project, k, v)
     project.updated_at = datetime.utcnow()
     db.add(project)

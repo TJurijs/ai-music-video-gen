@@ -7,9 +7,9 @@ import VariantGallery from "./VariantGallery";
 import PromptVersionGallery from "./PromptVersionGallery";
 
 export default function FrameSlot({
-  title, assetType, assets, activeUrl, renderedWithLabel, renderedProvider, renderedResolution, nextModelLabel, nextProvider, nextResolution, onOpenLightbox, onActivate, onDelete, onDownloadUrl, onDownloadLabel, onUpload, uploadLabel, uploading, modelLookup, actionButton,
+  title, assetType, assets, activeUrl, renderedWithLabel, renderedProvider, renderedResolution, nextModelLabel, nextProvider, nextResolution, onOpenLightbox, onActivate, onDelete, onDownloadUrl, onDownloadLabel, onUpload, uploadLabel, uploading, disabled = false, modelLookup, actionButton,
   scene, onPromptActivate, onPromptDelete,
-  chainedFromUrl, chainedFromOrder,
+  chainedFromUrl, chainedFromOrder, inputSummary,
 }: {
   title: string;
   assetType: "image" | "video";
@@ -44,8 +44,10 @@ export default function FrameSlot({
   onUpload?: (file: File) => void;
   uploadLabel?: string;
   uploading?: boolean;
+  disabled?: boolean;
   modelLookup?: Record<string, any>;
   actionButton: React.ReactNode;
+  inputSummary?: React.ReactNode;
   scene: Scene;
   onPromptActivate: (id: number) => void;
   onPromptDelete: (id: number) => void;
@@ -84,7 +86,7 @@ export default function FrameSlot({
     return (
       <span
         className="ml-1 align-baseline text-[8px] uppercase tracking-wide px-1 py-[1px] rounded border bg-zinc-500/15 text-zinc-400 border-zinc-500/30"
-        title="Routes through OpenRouter."
+        title={`Provider: ${provider}`}
       >
         {provider}
       </span>
@@ -109,14 +111,15 @@ export default function FrameSlot({
     : activeUrl;
   const chainPlaceholder = isImageSlotChainOverride && !chainedFromUrl;
   return (
-    <div className="bg-surface-3 rounded-md border border-white/5 p-1.5 flex flex-col gap-1.5">
-      <div className="text-[9px] text-zinc-500 uppercase tracking-wide flex items-center justify-between gap-1">
-        <span>{title}</span>
-        <div className="flex items-center gap-1.5">
+    <div className="bg-surface-3 rounded-xl border border-white/10 p-3 flex flex-col gap-2">
+      <div className="text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">{title}</span>
+        <div className="flex flex-wrap items-center gap-2">
           {promptVersions.length > 0 && (
             <button
               onClick={() => setShowPrompts(true)}
-              className="flex items-center gap-0.5 text-zinc-400 hover:text-zinc-200"
+              disabled={disabled}
+              className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200"
               title={
                 promptVersions.length === 1
                   ? `Active prompt (${activePrompt?.source ?? "?"}) — click to view`
@@ -124,38 +127,42 @@ export default function FrameSlot({
               }
             >
               <FileText className="w-2.5 h-2.5" />
-              {promptVersions.length > 1 && <span>×{promptVersions.length}</span>}
+              Prompt{promptVersions.length > 1 && <span>({promptVersions.length})</span>}
             </button>
           )}
-          {variantCount > 1 && (
+          {variantCount > 0 && (
             <button
               onClick={() => setShowGallery(true)}
-              className="flex items-center gap-0.5 text-accent hover:text-accent-hover"
+              disabled={disabled}
+              className="flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover"
               title={`${variantCount} ${assetType} variants — click to pick which is active`}
             >
               <Layers className="w-2.5 h-2.5" />
-              ×{variantCount}
+              Versions ({variantCount})
             </button>
           )}
           {onDownloadUrl && (
             <a
               href={onDownloadUrl}
               download
-              className="text-zinc-500 hover:text-zinc-200 transition-colors"
+              className="text-zinc-400 hover:text-zinc-200 transition-colors"
               title={onDownloadLabel || "Download"}
+              aria-label={onDownloadLabel || `Download ${assetType}`}
             >
               <Download className="w-2.5 h-2.5" />
             </a>
           )}
           {onUpload && (
             <label
-              className={`text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer ${uploading ? "opacity-50 pointer-events-none" : ""}`}
+              className={`inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer ${uploading || disabled ? "opacity-50 pointer-events-none" : ""}`}
               title={uploadLabel || "Upload a file as this variant"}
             >
               <input
                 type="file"
-                accept="video/mp4,video/quicktime,video/webm"
-                className="hidden"
+                accept={assetType === "image" ? "image/png,image/jpeg,image/webp" : "video/mp4,video/quicktime,video/webm"}
+                className="sr-only"
+                disabled={uploading || disabled}
+                aria-label={uploadLabel || `Upload ${assetType}`}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) onUpload(f);
@@ -163,6 +170,7 @@ export default function FrameSlot({
                 }}
               />
               <Upload className="w-2.5 h-2.5" />
+              {uploading ? "Uploading…" : "Upload"}
             </label>
           )}
           {activeAsset && (
@@ -181,25 +189,29 @@ export default function FrameSlot({
               }}
               className="text-zinc-500 hover:text-red-400 transition-colors"
               title={`Delete the current ${assetType}`}
+              aria-label={`Delete the current ${assetType}`}
+              disabled={disabled}
             >
               <Trash2 className="w-2.5 h-2.5" />
             </button>
           )}
         </div>
       </div>
-      <div
-        className={`relative aspect-video bg-surface-2 rounded overflow-hidden ${
+      <button type="button"
+        className={`relative aspect-video bg-surface-2 rounded overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           displayUrl ? "cursor-zoom-in" : ""
         }`}
         onClick={displayUrl ? onOpenLightbox : undefined}
         title={displayUrl ? (assetType === "video" ? "Open video preview" : "View full image") : ""}
+        aria-label={assetType === "video" ? `Preview scene ${scene.order} video` : `View scene ${scene.order} image`}
+        disabled={!displayUrl}
       >
         {displayUrl ? (
           assetType === "image" ? (
             <img src={displayUrl} className="w-full h-full object-cover" alt="" />
           ) : (
-            <video src={displayUrl} className="w-full h-full object-cover" muted loop
-              onMouseEnter={(e) => e.currentTarget.play()}
+            <video src={displayUrl} className="w-full h-full object-cover" muted loop playsInline preload="metadata"
+              onMouseEnter={(e) => { e.currentTarget.play().catch(() => undefined); }}
               onMouseLeave={(e) => e.currentTarget.pause()} />
           )
         ) : chainPlaceholder ? (
@@ -207,7 +219,7 @@ export default function FrameSlot({
           // an actionable placeholder instead of the empty image icon.
           <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-emerald-300/80 px-2 text-center">
             <Link2 className="w-4 h-4" />
-            <span className="text-[9px] leading-tight">
+              <span className="text-xs leading-relaxed">
               Waiting for scene #{chainedFromOrder ?? scene.order}'s video.
               Generate it first.
             </span>
@@ -217,23 +229,19 @@ export default function FrameSlot({
             {assetType === "image" ? <ImageIcon className="w-5 h-5" /> : <Video className="w-5 h-5" />}
           </div>
         )}
-        {isChained && (
+        {isImageSlotChainOverride && (
           <span
             className="absolute top-1 right-1 text-[8px] bg-emerald-500/80 text-white px-1 py-0.5 rounded font-medium flex items-center gap-0.5"
-            title={
-              assetType === "image"
-                ? `Chained: this image is scene #${chainedFromOrder ?? scene.order}'s actual last frame — what video gen will use as first_frame. Planned still saved as a variant.`
-                : `Chained: this clip will open on scene #${chainedFromOrder ?? scene.order}'s actual last frame.`
-            }
+            title={`The next generation uses scene ${chainedFromOrder ?? scene.order - 1}’s final image. Its role is shown in Settings & inputs.`}
           >
-            <Link2 className="w-2 h-2" /> chain #{chainedFromOrder ?? scene.order}
+            <Link2 className="w-2 h-2" /> Previous scene input
           </span>
         )}
-      </div>
+      </button>
       {/* Line 1: what generated the asset currently on screen (or chain note,
           or empty-slot fallback). Reads as the PAST: "this is what you see". */}
       <div
-        className="text-[9px] truncate"
+        className="text-[11px] truncate"
         title={renderedWithLabel ? `Rendered with ${renderedWithLabel}` : "No asset rendered yet"}
       >
         {isImageSlotChainOverride ? (
@@ -255,13 +263,13 @@ export default function FrameSlot({
           "this is what will run if you press the button". Highlighted when it
           differs from what produced the on-screen asset so a staged switch
           is visually obvious. */}
-      {(() => {
+      {!isImageSlotChainOverride && (() => {
         const isChange =
           !!renderedWithLabel && renderedWithLabel !== nextModelLabel;
         return (
           <div
-            className="text-[9px] truncate"
-            title={`Pressing the button below will generate using ${nextModelLabel}. ${assetType === "video" ? "Change model, length and quality in the scene settings above." : "Use the ▾ menu to switch."}`}
+            className="text-[11px] truncate"
+            title={`The next generation uses ${nextModelLabel}. Change model, length and quality in Settings & inputs.`}
           >
             <span className="text-zinc-600">{renderedWithLabel ? "next " : "will use "}</span>
             <span
@@ -283,6 +291,7 @@ export default function FrameSlot({
           </div>
         );
       })()}
+      {inputSummary}
       <div>
         {actionButton}
       </div>

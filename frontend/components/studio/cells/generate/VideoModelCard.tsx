@@ -1,7 +1,7 @@
 "use client";
 import { AlertCircle } from "lucide-react";
 import { Badge } from "./SceneStatus";
-import { videoDurations, videoRate, videoResolutions } from "@/lib/videoModels";
+import { endFrameSupport, videoDurations, videoRate, videoResolutions, videoProvider, videoProviderLabel } from "@/lib/videoModels";
 
 export default function VideoModelCard({
   modelKey, model, selected, duration, resolution, onSelect, audioSync = false,
@@ -54,6 +54,7 @@ export default function VideoModelCard({
     >
       <div className="flex items-center gap-2 mb-1">
         <span className="text-xs font-medium text-white">{model.name}</span>
+        <Badge>{videoProviderLabel(videoProvider(model, audioSync))}</Badge>
         <span className={`text-[9px] px-1.5 py-0.5 rounded border uppercase tracking-wide ${tierColor}`}>
           {model.tier}
         </span>
@@ -80,7 +81,8 @@ export default function VideoModelCard({
         ))}
         {model.supports_reference_images && <Badge tone="accent">refs</Badge>}
         {model.supports_first_frame && <Badge tone="accent">first frame</Badge>}
-        {model.supports_last_frame && <span title="The provider supports a target end frame, but this app does not send one. Chaining uses a completed clip’s final frame as the next clip’s first frame."><Badge>End-frame target not connected</Badge></span>}
+        {endFrameSupport(model, audioSync) === "app" && <Badge tone="accent">last frame</Badge>}
+        {model.fal_kling_mode && <Badge tone="accent">first frame + Elements</Badge>}
         <span title={songSyncAvailable ? "Enable audio sync to guide motion with this scene’s song segment." : "Generated sound does not mean the model can follow your song. This app adds the song during assembly."}>
           <Badge tone={songSyncAvailable ? "accent" : "default"}>{songSyncAvailable ? "song-guided sync" : model.audio_reference_support === "provider" ? "song sync not connected" : "no song-guided sync"}</Badge>
         </span>

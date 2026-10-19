@@ -166,7 +166,9 @@ async def test_failed_replan_preserves_existing_plan(
 
     with Session(test_engine) as verify:
         scenes = verify.exec(select(Scene)).all()
-        saved_project = verify.get(Project, project.id)
+        # Rollback expires ORM instances; use the request's stable ID after
+        # closing the session rather than reloading a detached project object.
+        saved_project = verify.get(Project, request.project_id)
         assert len(scenes) == 1
         assert scenes[0].description == "Keep me"
         assert saved_project.story_seed == "old seed"

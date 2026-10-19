@@ -13,23 +13,39 @@ beats / sections / lyrics → LLM plans scenes → image model renders stills
 → video model animates them → ffmpeg assembles the final MP4 with the
 song muxed in.
 
-**Two video routes**, picked per scene:
-- **OpenRouter image-to-video** (default) — sends a first_frame + optional
-  character refs. Cheap, no audio.
-- **fal Seedance reference-to-video** (opt-in via the mic toggle on scenes
-  that use Seedance variants) — sends a sliced audio clip + up to 9
-  reference images (the scene's planned still / chained last frame +
-  character portraits — all bundled into `image_urls`). No first_frame
-  concept; Seedance treats every image_url as a reference, no anchor
-  semantics. Character "performs" the audio with lipsync. ~6× cost.
+**Video routes are selected per scene and input mode.**
+`backend/app/services/video_capabilities.py` describes the combinations
+the app actually submits; `/api/models` exposes them as `routes` for the UI.
+Provider catalog flags alone do not prove that an input is connected.
+- **OpenRouter:** first-frame mode, or separate character-reference mode
+  where supported. These modes are exclusive. Wan 3.0 frame mode also
+  accepts an optional target end frame, with audio reference off.
+- **fal audio reference:** Wan 2.7 and LTX 2.5 Fast use a first frame plus
+  the scene's song segment. Seedance and Wan 3.0 audio routes use scene
+  images and character portraits as loose references, not exact first
+  frames. Image limits, lengths and qualities vary by route.
+- **HeyGen:** image-to-video or reference-to-video, with an optional song
+  reference. Read its connected route capabilities rather than assuming
+  OpenRouter or fal semantics.
+- **fal Kling 3.0 / O3:** separate provider keys. Frame mode combines the
+  first frame, optional last frame and up to 3 explicitly selected Elements.
+  Each Element pins a front portrait asset plus 1–3 additional portrait assets;
+  named locations/cast are never implicitly added. O3 supports entering
+  characters; V3 binding is intended for subjects visible in supplied frames.
+  No uploaded audio, video Elements, loose image references or generated sound
+  are connected. Preserve the saved payload and queue URLs on resume.
+
+Native generated sound is different from following an existing song.
+Audio-reference support does not guarantee perfect singing synchronization;
+the original song is used during preview and final assembly.
 
 **Stack:**
-- **Backend:** FastAPI + SQLModel + SQLite (one .db file in repo root)
-- **Frontend:** Next.js 14 App Router + React Query + TypeScript + Tailwind
-- **AI provider:** OpenRouter for everything (video / image / LLM). fal.ai
-  is optional and used only for word-level lyric transcription via
-  fal-ai/whisper when `FAL_API_KEY` is set; otherwise OpenRouter
-  transcription is used (no per-word timing).
+- **Backend:** FastAPI + SQLModel + SQLite (`backend/musicvideo.db`)
+- **Frontend:** Next.js 16 App Router + React 19 + React Query + TypeScript
+  + Tailwind; exact versions are in `frontend/package.json`.
+- **AI providers:** OpenRouter for LLM/image/standard video routes; fal for
+  supported audio-reference videos and word-level transcription; HeyGen
+  for its video routes. Provider credentials are configured separately.
 - **Media tools:** ffmpeg + ffprobe (system binaries, must be on PATH)
 
 ---
@@ -40,8 +56,8 @@ If this is the first time you (the agent) are working in this repo on
 this machine, verify these are in place BEFORE making changes:
 
 ```bash
-# 1. Python version — codebase needs 3.10+
-python3 --version            # expect 3.10 or higher
+# 1. Python version — current launchers require 3.11+
+python3 --version            # expect 3.11 or higher
 # If too old on macOS:  brew install python@3.11
 
 # 2. ffmpeg + ffprobe on PATH
@@ -49,7 +65,7 @@ ffmpeg -version | head -1
 ffprobe -version | head -1
 # If missing on macOS:  brew install ffmpeg
 
-# 3. Node 18+
+# 3. Node 20.9+ (Next.js 16)
 node --version
 
 # 4. Backend venv exists with deps installed
@@ -69,7 +85,7 @@ environment are cryptic and waste time.
 
 ```bash
 # Backend imports without error
-cd backend && backend/.venv/bin/python -c "from app.main import app; print('ok')"
+cd backend && .venv/bin/python -c "from app.main import app; print('ok')"
 
 # Frontend type-check
 cd frontend && npx tsc --noEmit
@@ -79,12 +95,13 @@ cd frontend && npx tsc --noEmit
 
 ## Run + verify changes
 
-**Three ways to start the dev servers — all interchangeable:**
+**Startup options:**
 
 | Option | Command | Notes |
 |---|---|---|
-| Shell script (macOS/Linux) | `./start.sh` | Opens two Terminal windows. Creates venv on first run. |
-| Batch file (Windows) | `start.bat` | Same idea, two cmd windows. |
+| Shell script (macOS/Linux) | `./start.sh` | Supervises both services; creates venv on first run. Optional `--reload`. |
+| Batch file (Windows) | `start.bat` | Delegates to the PowerShell launcher. |
+| PowerShell (Windows) | `./start.ps1` | Supervises backend + frontend; reload is off by default. Use `-Reload` only when appropriate. |
 | **Claude Code Preview** | open Preview panel, pick `backend` + `frontend` from `.claude/launch.json` | Cross-platform; logs render in the preview pane. |
 
 If you're running Claude Code on macOS and using Preview mode, the
@@ -95,7 +112,7 @@ to `python` — see the `_comment` field in `.claude/launch.json`.
 ```bash
 # Backend (port 8010)
 cd backend
-python3 -m uvicorn app.main:app --reload --port 8010 --timeout-graceful-shutdown 300
+python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8010 --timeout-graceful-shutdown 300
 
 # Frontend (port 3000, proxies /api/* → :8010)
 cd frontend
@@ -212,6 +229,9 @@ except Exception as e:
 ```
 
 Generic "500: Internal Server Error" toasts without detail are the past.
+Prompt-validation failures return actionable 502 responses without replacing
+saved work. Roll back the request transaction before recording failed LLM
+billing in a separate session, or SQLite can block the second writer.
 
 ### 5. Schema migrations go through `_apply_schema_migrations()`
 
@@ -268,6 +288,39 @@ history and updates the mirror via `make_active`'s `on_active_change`
 callback. Never write directly to `Scene.image_prompt` from a router or
 service — that bypasses the audit trail and the mirror falls out of sync.
 
+### 9. Project defaults and explicit scene overrides
+
+`Project.default_image_model`, `default_video_model` and
+`default_video_resolution` provide starting settings for new scenes.
+`Scene.image_model_override` and `video_model_override` distinguish inherited
+settings from deliberate scene choices. Use `services/image_models.py` and
+`services/video_defaults.py` to apply them. Changing project defaults updates
+only inheriting scenes' next-generation settings; saved renders and scene
+overrides remain intact. Validate all affected scenes before saving a change.
+The scene editor owns length, audio reference, frame sources and reference mode.
+
+### 10. Prompts follow the user's brief and actual input roles
+
+`scene_planner.DIRECTOR_RULES` is shared by planning, expansion and continuation.
+The user's brief and explicit numbered sequence outrank lyrics, generated song
+analysis and visual style. Perform only the current scene's beat; do not invent
+an early ending, loop, camera reversal or cut for variety. A continuous camera
+move can span multiple scenes. Character/style expansion preserves explicit
+identity and visual decisions, adding only compatible unspecified details.
+
+`resolve_story_brief()` uses the requested/saved story seed, then project
+description when the seed is absent. An explicit empty string means cleared;
+do not restore old directions through truthy fallback logic. The UI's Save brief
+action persists direction independently of generating scenes.
+
+Prompt generation uses the selected route's image roles: exact first-frame
+inputs are labeled OPENING FRAME; loose audio-route references are labeled
+COMPOSITION REFERENCE and carry no exact-seam promise. Character-only mode does
+not send the unused scene still. A configured ending image is a separately
+labeled TARGET END FRAME, never an opening frame or identity portrait.
+Validate complete results before versioning prompts; do not automatically
+repeat a paid planning request after an unusable or disconnected response.
+
 ---
 
 ## Patterns to avoid — DO NOT add back
@@ -280,25 +333,31 @@ v0). OmniHuman has no separate character ref slot — useless for
 multi-character scenes. The post-process lipsync models produce visible
 artifacts on music vocals (sustained notes, vibrato). All removed.
 
-The CURRENT audio path uses Seedance reference-to-video on fal (NOT post-
-process). That endpoint takes audio as a synthesis input, not a per-frame
-overlay, so it produces coherent character performance instead of mouth-
-shape overlays. Enabled via `scene.audio_sync_enabled` + model with
-`supports_audio_input=True`. See "Two video routes" in the intro.
+Current audio-reference routes take song audio as a synthesis input, not
+a post-processing mouth overlay. The connected fal/HeyGen routes and their
+input combinations are described in `video_capabilities.py`.
 
 Do not reintroduce the post-process lipsync path or OmniHuman. If you
 want lipsync on a scene, use the existing audio-sync toggle.
 
-### Frame chaining via the video model's `last_frame`
+### Automatic targets from the next scene's planned still
 
 Old chaining passed scene N+1's *planned still* to the video model as a
 soft target. The model rarely landed on it pixel-perfect → visible seam
 discontinuity. **Removed.**
 
-The current chaining uses `Scene.chain_from_prev` (off by default). When
-true, video gen at scene N+1 uses scene N's **extracted last frame**
-(real rendered pixels from the .mp4) as `first_frame_path`. See
-`generation_service.py` and `_extract_last_frame()`.
+Current chaining uses `Scene.chain_from_prev` (off by default). Scene N+1
+uses scene N's **extracted last frame** (real rendered pixels) as a first
+frame on exact-frame routes, or a composition reference on reference-only
+audio routes. See `generation_service.py` and `_extract_last_frame()`.
+
+An explicit target end frame is a separate, connected feature for Wan 3.0
+on OpenRouter in frame mode with audio reference off. The user can pin
+another rendered scene's opening frame or upload an ending image. Targets
+are immutable snapshots validated by `services/end_frame.py`; changing the
+source variant later does not silently change the target. This does not
+restore automatic next-planned-still chaining, and the rendered join still
+needs visual review.
 
 ### Per-clip motion-offset trim in assembly
 
@@ -339,7 +398,7 @@ once" endpoint is reverting to the v0 architecture — don't.
 
 ---
 
-## How the pipeline flows (v1)
+## How the pipeline flows
 
 ```
 User uploads / generates song
@@ -356,7 +415,7 @@ User clicks "Suggest characters"
 User clicks "Generate Scenes" or "Just scene 1"
   └─→ POST /scenes/generate-batch (one call per batch of N scenes)
       └─→ scene_planner.plan_scene_batch()
-          └─→ openrouter LLM (with song theme + prior scenes as continuity)
+          └─→ openrouter LLM (user brief + exact scene order + prior context)
               → fully-expanded scene dicts inserted into DB
 
 User clicks chain icon `🔗` on a rendered scene
@@ -366,8 +425,9 @@ User clicks chain icon `🔗` on a rendered scene
 User clicks wand icon `✨` on a chained scene
   └─→ POST /scenes/{id}/continuation-prompt
       └─→ scene_planner.generate_continuation_prompts()
-          └─→ Multimodal LLM call: text (story seed + theme + arc position +
-              prior scenes + lyrics) + image (prev scene's extracted last frame)
+          └─→ Multimodal LLM call: brief + current beat + supporting song context
+              + previous final image (anchor or reference, depending on route)
+              + optional target ending image
               → video_prompt + 1-line description (NOT image_prompt — chained
               scenes don't use one)
 
@@ -379,26 +439,14 @@ User clicks "Img" on a scene
 User clicks "Vid" on a scene
   └─→ POST /generation/scene (phase="video")
       └─→ BackgroundTask: generation_service.generate_scene(phase="video")
-          ├─→ Pick route based on scene.audio_sync_enabled + model caps:
-          │
-          │   AUDIO-SYNC route (audio_sync_enabled + supports_audio_input):
-          │     ├─→ Gen image if missing (becomes one of the R2V reference
-          │     │   images — Seedance has no first_frame concept, so the
-          │     │   still goes into image_urls alongside character portraits)
-          │     ├─→ Build image_urls: [first-frame-source, ...char portraits]
-          │     │   capped at 9 (fal limit)
-          │     ├─→ _extract_audio_segment: slice song[start..end], trim ~150ms
-          │     ├─→ Upload audio + all image refs to fal.storage
-          │     ├─→ fal Seedance R2V submit + poll + download .mp4
-          │     └─→ _extract_last_frame() → scene.extracted_last_frame_path
-          │
-          │   I2V route (default):
-          │     ├─→ Resolve first_frame_path:
-          │     │     - chain_from_prev: prev_scene.extracted_last_frame_path
-          │     │     - else: scene.reference_image_path
-          │     ├─→ openrouter video submit + poll + download .mp4
-          │     └─→ _extract_last_frame() → scene.extracted_last_frame_path
-          │
+          ├─→ Validate route, timing, quality, aspect and reference count
+          ├─→ Resolve selected scene image / prior rendered final image
+          ├─→ Build the connected provider's actual payload:
+          │     - exact first frame (+ supported explicit end target), OR
+          │     - named character portraits, OR
+          │     - song excerpt + route-specific frame/reference inputs
+          ├─→ Submit once; preserve provider job identity for resume
+          ├─→ Poll, download, validate duration, extract final frame
           └─→ _save_asset() via make_active()
 
 User clicks "Assemble final video"
@@ -417,6 +465,8 @@ The studio is a **multi-step workflow** rendered as a stack of "cells":
 
 ```
 FlowStudio
+├── ModelsButton       — header comparison of connected modes/providers/limits
+├── ProjectDefaults    — image/video defaults; explicit inheritance per scene
 ├── StepSongCell        — upload/generate the song + audio analysis
 ├── StepCharactersCell  — define cast (manual or AI Suggest)
 ├── StepPlanCell        — Generate Scenes (full song) / Just scene 1
@@ -425,16 +475,22 @@ FlowStudio
 ```
 
 Per-scene UI lives in `cells/generate/`:
-- `SceneGenRow.tsx` — the scene row (status pill, description, chain `🔗`,
-  wand `✨`, audio-sync mic toggle, settings cog, delete `X`, clear-assets
-  trash, frame slots). The mic toggle is visible only when the chosen
-  video model has `supports_audio_input` (Seedance variants).
+- `SceneGenRow.tsx` — scene state, generation actions, uploads, variants,
+  preview and settings. `SceneVideoSettings.tsx` owns the draft model,
+  quality, length, audio reference and image-source controls, including the
+  selected route's actual accepted inputs and reference limits.
+  Its header is a single 40px summary row, collapsed by default even for
+  unrendered scenes. The expanded editor is two compact toolbar rows, with
+  model/length/quality/image choices above mode/source/audio/reference controls.
+  Open last-frame targets, Elements and help on demand; keep the target editor
+  mounted and its dirty state visible so closing a panel cannot discard a draft
+  or unlock generation. Avoid permanent cards for unsupported inputs or help.
+- `EndFramePicker.tsx` — supported ending targets from a scene or upload.
 - `FrameSlot.tsx` — left/right slot for image / video
 - `DescriptionWithPromptTooltip.tsx` — hover preview of the prompts the
   model will see
-- `CharacterRefsBadge.tsx` — which characters' portraits will be sent as
-  `input_references` (model-aware: only Seedance variants use refs on
-  the OpenRouter route; Kling / Veo drop them silently)
+- `CharacterRefsBadge.tsx` — named character portrait references; separate
+  portraits are only sent on routes that support them, not all frame modes.
 - `VideoModelCard.tsx`, `SplitGenerateButton.tsx`, `SceneStatus.tsx`,
   `VariantGallery.tsx`, `PromptVersionGallery.tsx`, `ScenePreview.tsx`
 
@@ -454,6 +510,9 @@ or pass `onSuccess: refresh` where `refresh` invalidates the right key.
 | Concern | File |
 |---|---|
 | Add a new video model | `backend/app/config.py` (`VIDEO_MODELS` dict) |
+| Connected input combinations and limits | `backend/app/services/video_capabilities.py` |
+| Project video defaults and overrides | `backend/app/services/video_defaults.py` |
+| Explicit ending-image targets | `backend/app/services/end_frame.py` |
 | Add a new image model | `backend/app/config.py` (`IMAGE_MODELS` dict) |
 | New LLM-driven feature (prompt) | `backend/app/services/scene_planner.py` |
 | Change how characters are described | `expand_character_description` in `scene_planner.py` |
@@ -503,9 +562,10 @@ Mitigations:
   get 5 minutes to finish before reload.
 - The batch endpoint (`generate-batch`) makes SHORT LLM calls per batch
   (~5-10s each), so a single bad reload loses at most one batch.
-- The frontend retries transient errors up to 5× with exponential
-  backoff. When mid-batch transient errors happen, you see "Retrying
-  after backend blip…" without losing in-flight work.
+- `start.ps1` leaves reload off by default. Python changes require a
+  controlled restart after checking for in-flight jobs.
+- Planning submits each batch once. A disconnected response can already
+  have incurred a charge; refresh saved state before explicit recovery.
 
 ### Scene chaining requires sequential generation
 
@@ -519,13 +579,28 @@ The continuation-prompt endpoint enforces the same precondition: it
 needs the prev's last frame on disk to feed the vision LLM. Don't
 parallelize chained scenes.
 
-### Scene durations get snapped by the video model
+### Scene timing must remain the user's requested timing
 
-`generation_service._closest_supported(raw_duration, model.durations)`
-fits the scene duration to what the model supports. A 10s scene routed
-to Veo Lite (`[4, 6, 8]`) will render as 8s. Assembled videos can come
-out shorter than the song. To preserve full duration use Kling (3-15s)
-or Seedance 2.0 (4-15s) for any scene needing >8s.
+Planning has two explicit modes. **Fixed** retains the exact selected length.
+**Variable** lets the planner choose model-supported whole-second durations from
+music sections, beat/word timestamps, the brief and each visual action. The first
+`generate-batch` call returns a compact whole-song timing outline plus its first
+expanded batch in one paid request. Validate the entire outline and all prompts
+before replacing scenes. Save it in `Project.scene_timing_plan_json`; subsequent
+batches must use that outline, selected video model/quality and input mode.
+Do not silently change timing while expanding later prompts. Resume checks the
+song, brief/style/cast and saved prefix. `scene_plan_token` prevents replaying
+completed adaptive batches; `planning_admission` blocks concurrent planning
+requests across tabs. No automatic paid retry is allowed. Planning choices become
+project video defaults only after a successful first replacement batch.
+
+`compute_scene_windows()` keeps the requested planning length; it does
+not distribute leftover song time across clips. A final full-length clip
+may extend past the song, and export trims at the song end. Planning checks
+the default model's supported lengths before making a paid LLM call.
+Per-scene edits and generation validate the selected route's duration,
+quality and aspect. Do not silently shorten a scene to a provider's nearest
+supported duration. Preserve original media when repairing duration mismatches.
 
 ### `extracted_last_frame_path` is mutated in place
 
@@ -553,13 +628,12 @@ trail and the mirror falls out of sync.
 1. **Backend can start:** `cd backend && .venv/bin/python -c "from app.main import app; print('ok')"`
 2. **Frontend type-check:** `cd frontend && npx tsc --noEmit` returns nothing
 3. **One smoke test in the area you touched.** Examples:
-   - Touched the LLM JSON parser? Run a real generate-batch, verify scenes appear.
-   - Touched the video gen flow? Generate one scene's image (cheap), verify it
-     lands on disk and the API surfaces the URL.
-   - Touched the chain icon? Render scene 1, click `🔗` on its row, verify
-     scene 2 appears with chain_from_prev=true.
-   - Touched the wand? Click it on a chained scene, verify the description
-     fills in and video_prompt updates.
+   - Touched planning/expansion? Run mocked provider-contract tests and verify
+     malformed responses preserve saved scenes, prompts and billing records.
+   - Touched generation? Test provider payloads, input validation and resume
+     behavior offline; verify existing media and statuses through the UI.
+   - Touched chaining or the wand? Use fixture media and mocked LLM responses
+     to verify frame/reference roles and versioned prompt persistence.
    - Touched the URL helper? Hit `GET /api/projects/{id}` and verify URLs
      point at `settings.public_base_url`.
 

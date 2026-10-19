@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 const providers = [
   { id: "openrouter", name: "OpenRouter", purpose: "Planning, images and video" },
   { id: "heygen", name: "HeyGen", purpose: "HeyGen Video and song references" },
-  { id: "fal", name: "fal", purpose: "Audio-guided video and transcription" },
+  { id: "fal", name: "fal", purpose: "Kling frames & Elements, audio-guided video, transcription" },
 ] as const;
 
 export default function ProviderKeyStatus() {

@@ -1,5 +1,7 @@
 export interface Project {
   default_image_model?: string;
+  default_video_model?: string;
+  default_video_resolution?: string;
   id: number;
   name: string;
   description?: string;
@@ -9,6 +11,10 @@ export interface Project {
   // keep per-scene prompts anchored to the same story direction.
   story_seed?: string;
   target_scene_duration?: number | null;
+  scene_length_mode?: "fixed" | "adaptive";
+  scene_timing_plan_json?: string | null;
+  scene_plan_token?: string | null;
+  scene_plan_claim?: string | null;
   created_at: string;
   updated_at: string;
   song_count?: number;
@@ -127,6 +133,7 @@ export interface ScenePromptVersion {
 }
 
 export interface Scene {
+  kling_elements?: KlingElementSelection[];
   video_timing_stale?: boolean;
   id: number;
   project_id: number;
@@ -140,9 +147,13 @@ export interface Scene {
   image_prompt?: string;
   reference_image_path?: string;
   reference_image_url?: string;
+  target_end_frame_path?: string | null;
+  target_end_frame_url?: string | null;
+  target_end_frame_source_scene_id?: number | null;
   video_path?: string;
   video_url?: string;
   video_model: string;
+  video_model_override?: boolean;
   image_model: string;
   image_model_override?: boolean;
   resolution: string;
@@ -228,7 +239,32 @@ export interface ProjectCosts {
 
 export type VideoTier = "debug" | "cheap" | "mid" | "premium";
 
+/** One connected provider/mode combination, not the upstream model's full feature set. */
+export interface VideoCapabilities {
+  maxCharacters?: number;
+  charactersMayEnter?: boolean;
+  minImagesPerCharacter?: number;
+  maxImagesPerCharacter?: number;
+  provider: "openrouter" | "fal" | "heygen";
+  mode: "frame" | "character" | "audio";
+  firstFrame: boolean;
+  lastFrame: boolean;
+  characterReferences: boolean;
+  imageReferences: boolean;
+  /** Total separate reference images, including a scene image in audio-reference mode. null = unverified. */
+  maxReferenceImages: number | null;
+  audioReference: boolean;
+  maxAudioReferences: number;
+  durations: number[];
+  resolutions: string[];
+  aspects: string[];
+  restrictions: string[];
+  referenceNote: string;
+}
+
 export interface VideoModel {
+  fal_kling_mode?: "v3" | "o3";
+  routes?: VideoCapabilities[];
   history?: {
     attempts: number; submitted: number; provider_attempts: number; completed: number;
     failed: number; pending: number; policy_rejections: number; possible_policy_rejections: number;
@@ -283,6 +319,12 @@ export interface VideoModel {
   pricing: Record<string, { with_audio: number; without_audio: number }>;
   max_duration: number;
   note?: string;
+}
+
+export interface KlingElementSelection {
+  character_id: number;
+  frontal_asset_id: number;
+  reference_asset_ids: number[];
 }
 
 export interface ImageModel {

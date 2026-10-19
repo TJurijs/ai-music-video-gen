@@ -68,7 +68,10 @@ def _apply_schema_migrations():
     expected = {
         # table -> { column: SQL definition fragment used for ALTER TABLE }
         "scene": {
+            "target_end_frame_path": "VARCHAR",
+            "target_end_frame_source_scene_id": "INTEGER",
             "image_model_override": "BOOLEAN NOT NULL DEFAULT 0",
+            "video_model_override": "BOOLEAN NOT NULL DEFAULT 1",
             "chain_from_prev": "BOOLEAN NOT NULL DEFAULT 0",
             "extracted_last_frame_path": "VARCHAR",
             # audio_sync_enabled was retired then reintroduced (Seedance R2V
@@ -77,12 +80,19 @@ def _apply_schema_migrations():
             # entry re-creates it. DEFAULT 0 keeps existing rows valid.
             "audio_sync_enabled": "BOOLEAN NOT NULL DEFAULT 0",
             "video_reference_mode": "VARCHAR NOT NULL DEFAULT 'frame'",
+            "kling_elements_json": "VARCHAR",
             "generation_run_id": "VARCHAR",
             "generation_phase": "VARCHAR",
             "generation_requested_at": "TIMESTAMP",
         },
         "project": {
+            "scene_length_mode": "VARCHAR NOT NULL DEFAULT 'fixed'",
+            "scene_timing_plan_json": "TEXT",
+            "scene_plan_token": "VARCHAR",
+            "scene_plan_claim": "VARCHAR",
             "default_image_model": "VARCHAR",
+            "default_video_model": "VARCHAR",
+            "default_video_resolution": "VARCHAR",
             "story_seed": "VARCHAR",
         },
         "characterasset": {
@@ -143,6 +153,18 @@ def _apply_schema_migrations():
         # reference-mode feature so the API and UI always receive a real mode.
         if insp.has_table("scene"):
             conn.execute(text("UPDATE project SET default_image_model = :model WHERE default_image_model IS NULL"), {"model": settings.default_image_model})
+            # Existing scenes keep their exact settings. Use their most common
+            # model/quality as a useful starting default for future scenes.
+            conn.execute(text("""UPDATE project SET default_video_model = COALESCE(
+                (SELECT video_model FROM scene WHERE scene.project_id = project.id
+                 GROUP BY video_model ORDER BY COUNT(*) DESC, video_model LIMIT 1), :model)
+                WHERE default_video_model IS NULL"""), {"model": settings.default_video_model})
+            conn.execute(text("""UPDATE project SET default_video_resolution = COALESCE(
+                (SELECT resolution FROM scene WHERE scene.project_id = project.id
+                 AND scene.video_model = project.default_video_model
+                 GROUP BY resolution ORDER BY COUNT(*) DESC, resolution LIMIT 1), '720p')
+                WHERE default_video_resolution IS NULL"""))
+            conn.execute(text("UPDATE scene SET video_model_override = 1 WHERE video_model_override IS NULL"))
             conn.execute(text("UPDATE scene SET image_model_override = CASE WHEN image_model = (SELECT default_image_model FROM project WHERE project.id = scene.project_id) THEN 0 ELSE 1 END WHERE image_model_override IS NULL"))
             conn.execute(text(
                 "UPDATE scene SET video_reference_mode = 'frame' "
@@ -234,10 +256,13 @@ def _reset_zombie_scenes():
     from datetime import datetime
     from sqlmodel import Session, select, or_, and_
     from app.database import engine as _engine
-    from app.models import Character, GenerationJob, Scene, Song
+    from app.models import Character, GenerationJob, Project, Scene, Song
 
     transient = {"generating_image", "generating_video"}
     with Session(_engine) as db:
+        for project in db.exec(select(Project).where(Project.scene_plan_claim.isnot(None))).all():
+            project.scene_plan_claim = None
+            db.add(project)
         # (1) Reset mid-flight zombies.
         stuck = db.exec(
             select(Scene).where(Scene.status.in_(transient))
@@ -251,7 +276,7 @@ def _reset_zombie_scenes():
                     GenerationJob.job_type == "video",
                     GenerationJob.status == "running",
                     or_(GenerationJob.external_id.isnot(None), and_(
-                        GenerationJob.provider == "heygen", GenerationJob.request_json.isnot(None),
+                        GenerationJob.provider.in_(["heygen", "fal"]), GenerationJob.request_json.isnot(None),
                     )),
                 )
                 .order_by(GenerationJob.id.desc())
@@ -301,7 +326,7 @@ def _reset_zombie_scenes():
         failed_jobs = 0
         for job in active_jobs:
             resumable_remote = bool(
-                (job.external_id or (job.provider == "heygen" and job.request_json))
+                (job.external_id or (job.provider in ("heygen", "fal") and job.request_json))
                 and job.status == "running"
                 and (
                     (
@@ -569,10 +594,11 @@ async def list_models():
     from app.database import engine
     from app.config import VIDEO_MODELS, IMAGE_MODELS, LLM_MODELS, MODEL_CATALOG_VERIFIED_AT, heygen_prices
     from app.services.model_inventory import build_video_inventory
+    from app.services.video_capabilities import video_capability_routes
     with Session(engine) as db:
         inventory = build_video_inventory(db)
     used_models = {
-        key: {**config, **inventory[key]}
+        key: {**config, **inventory[key], "routes": video_capability_routes(config)}
         for key, config in VIDEO_MODELS.items()
         if config.get("show_in_catalog") or inventory[key]["history"]["attempts"] or inventory[key]["history"]["video_assets"]
     }
