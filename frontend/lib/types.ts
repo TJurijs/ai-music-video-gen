@@ -1,4 +1,8 @@
 export interface Project {
+  cover_url?: string | null;
+  plan_versions?: {id: number; name: string; scene_count: number; scenes_done: number; cover_url?: string | null}[];
+  plan_version_root_id?: number | null;
+  plan_version_name?: string | null;
   default_image_model?: string;
   default_video_model?: string;
   default_video_resolution?: string;
@@ -59,7 +63,9 @@ export interface TranscriptionWord {
   word: string;
   start: number;
   end: number;
-  confidence: number;
+  confidence?: number;
+  speaker?: string;
+  timing_source?: string;
 }
 
 export interface Section {
@@ -132,7 +138,88 @@ export interface ScenePromptVersion {
   created_at: string;
 }
 
+export type VisualInputPurpose = "reference" | "first_frame" | "last_frame";
+export type VisualReferenceRole = "character" | "location";
+export type VisualReferenceUsage = "image" | "video" | "both";
+export interface VisualInputCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A copied image, pinned independently of its source's active variant. */
+export interface SceneVisualReference {
+  id: number;
+  scene_id: number;
+  role: VisualReferenceRole;
+  usage: VisualReferenceUsage;
+  label: string;
+  view: "front" | "additional";
+  url: string;
+  source_kind: "upload" | "scene_image" | "video_frame" | "portrait" | "generated_image";
+  source_generation_job_id?: number | null;
+  source_scene_id?: number | null;
+  source_asset_id?: number | null;
+  source_character_id?: number | null;
+  source_portrait_asset_id?: number | null;
+  timestamp_seconds?: number | null;
+  crop?: VisualInputCrop | null;
+  created_at: string;
+}
+
+export interface VisualInputRequest {
+  source_kind: "upload" | "scene_image" | "video_frame" | "portrait" | "generated_image";
+  source_generation_job_id?: number;
+  source_scene_id?: number;
+  source_asset_id?: number;
+  source_character_id?: number;
+  portrait_asset_id?: number;
+  timestamp_seconds?: number;
+  purpose: VisualInputPurpose;
+  role: VisualReferenceRole;
+  usage: VisualReferenceUsage;
+  label: string;
+  view: "front" | "additional";
+  crop?: VisualInputCrop;
+}
+
+export interface ReferenceImage {
+  id: number;
+  status: JobStatus;
+  url: string | null;
+  error: string | null;
+  prompt: string;
+  label: string;
+  image_model: string;
+  provider: string;
+  aspect_ratio: string;
+  guide_count: number;
+  cost_usd: number;
+  cost_detail?: string | null;
+  created_at: string;
+}
+
+export interface ReferenceImageGuide {
+  key: string;
+  aliases?: string[];
+  label: string;
+  kind: string;
+  url: string;
+  guide: { reference_id?: number; source?: Partial<VisualInputRequest> };
+}
+
+export interface ReferenceImageGenerationRequest {
+  request_id: string;
+  prompt: string;
+  label: string;
+  image_model: string;
+  aspect_ratio: string;
+  guides: ReferenceImageGuide["guide"][];
+}
+
 export interface Scene {
+  visual_references?: SceneVisualReference[];
   kling_elements?: KlingElementSelection[];
   video_timing_stale?: boolean;
   id: number;
@@ -241,6 +328,10 @@ export type VideoTier = "debug" | "cheap" | "mid" | "premium";
 
 /** One connected provider/mode combination, not the upstream model's full feature set. */
 export interface VideoCapabilities {
+  audioRole?: "drive" | "reference" | "none";
+  voiceReference?: boolean;
+  individualImageReferences?: boolean;
+  maxReferenceInputs?: number;
   maxCharacters?: number;
   charactersMayEnter?: boolean;
   minImagesPerCharacter?: number;
@@ -249,6 +340,10 @@ export interface VideoCapabilities {
   mode: "frame" | "character" | "audio";
   firstFrame: boolean;
   lastFrame: boolean;
+  /** Guided frames are sent as composition references with opening and ending roles. */
+  frameAnchoring?: "exact" | "guided";
+  minimumBillableSeconds?: number;
+  endFrameMaxSeconds?: number;
   characterReferences: boolean;
   imageReferences: boolean;
   /** Total separate reference images, including a scene image in audio-reference mode. null = unverified. */
@@ -263,6 +358,10 @@ export interface VideoCapabilities {
 }
 
 export interface VideoModel {
+  accepts_video_prompt?: boolean;
+  long_clip_after?: number;
+  long_clip_multiplier?: number;
+  input_image_price?: number;
   fal_kling_mode?: "v3" | "o3";
   routes?: VideoCapabilities[];
   history?: {
@@ -279,11 +378,12 @@ export interface VideoModel {
   model_id: string;
   // Seedance and Wan 3 accept song plus image/character references via R2V.
   fal_r2v_model_id?: string;
-  // Wan and LTX use first-frame input plus driving audio through fal.
+  // fal routes with a scene frame and song input.
   fal_audio_model_id?: string;
   provider?: "openrouter" | "fal" | "heygen";
   requires_audio_input?: boolean;
-  audio_input_mode?: "seedance_r2v" | "wan_r2v" | "wan_i2v" | "ltx_a2v" | "heygen_r2v";
+  audio_input_mode?: "seedance_r2v" | "wan_r2v" | "wan_i2v" | "ltx_a2v" | "heygen_r2v"
+    | "h3_max" | "h3_director" | "h3_turbo" | "h3_lip_sync" | "seedance_25_frames" | "seedance_25_flash_frames" | "seedance_26_frames";
   audio_durations?: number[];
   audio_aspects?: string[];
   audio_resolutions?: string[];
@@ -328,6 +428,15 @@ export interface KlingElementSelection {
 }
 
 export interface ImageModel {
+  provider?: "openrouter";
+  route?: "images" | "chat";
+  max_reference_images?: number;
+  price_per_reference?: number;
+  billing?: "tokens" | "image";
+  role?: string;
+  resolution?: string;
+  quality?: string;
+  contract_verified_at?: string;
   available?: boolean;
   unavailable_reason?: string;
   name: string;
@@ -338,6 +447,8 @@ export interface ImageModel {
 }
 
 export interface LLMModel {
+  input_per_million?: number;
+  output_per_million?: number;
   available?: boolean;
   unavailable_reason?: string;
   name: string;
@@ -351,4 +462,5 @@ export interface ModelsConfig {
   video: Record<string, VideoModel>;
   image: Record<string, ImageModel>;
   llm: Record<string, LLMModel>;
+  default_llm_model?: string;
 }

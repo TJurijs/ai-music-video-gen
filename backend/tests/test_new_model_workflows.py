@@ -19,6 +19,13 @@ from app.services import generation_service, openrouter
 
 
 NEW_MODELS = [
+    ("happywan", "alibaba/happywan", "720p", 0.5),
+    ("happywan-prime", "alibaba/happywan-prime", "4K", 2.55),
+    ("seedance-2.6", "bytedance/seedance-2.6", "1080p", 3.1104),
+    ("wan-3.0-prime", "alibaba/wan-3.0-prime", "1080p", 1.4),
+    ("happyhorse-1.1", "alibaba/happyhorse-1.1", "1080p", 0.639),
+    ("seedance-2.5-flash", "bytedance/seedance-2.5-flash", "720p", 0.756),
+    ("grok-imagine-video-1.5-lite", "x-ai/grok-imagine-video-1.5-lite", "480p", 0.11),
     ("wan-3.0", "alibaba/wan-3.0", "1080p", 1.0),
     ("seedance-2.5", "bytedance/seedance-2.5", "720p", 1.1556),
     ("seedance-2.0-mini", "bytedance/seedance-2.0-mini", "720p", 0.378),
@@ -125,7 +132,7 @@ async def test_new_models_submit_selected_frame_and_match_preflight_pricing(
         # Wan 3 now has a separate fal audio-reference route. This regression
         # deliberately selects its standard OpenRouter route. Unsupported
         # models must still warn about stale audio-sync preferences.
-        scene.audio_sync_enabled = model != "wan-3.0"
+        scene.audio_sync_enabled = model not in ("wan-3.0", "happywan", "happywan-prime")
         db.add(scene)
         db.commit()
         report = generation_service.scene_generation_preflight(scene, db, phase="video")
@@ -137,7 +144,7 @@ async def test_new_models_submit_selected_frame_and_match_preflight_pricing(
             "Audio sync" in warning and "video-only" in warning
             for warning in report["warnings"]
         )
-        assert stale_audio_warning is (model != "wan-3.0")
+        assert stale_audio_warning is scene.audio_sync_enabled
         assert report["estimated_video_cost"] == pytest.approx(expected_cost)
         assert report["estimated_cost"] == pytest.approx(expected_cost)
 
@@ -168,6 +175,10 @@ async def test_new_models_submit_selected_frame_and_match_preflight_pricing(
 
 
 @pytest.mark.parametrize("model,provider_id", [
+    ("happywan", "alibaba/happywan"),
+    ("seedance-2.6", "bytedance/seedance-2.6"),
+    ("happyhorse-1.1", "alibaba/happyhorse-1.1"),
+    ("grok-imagine-video-1.5", "x-ai/grok-imagine-video-1.5"),
     ("wan-3.0", "alibaba/wan-3.0"),
     ("seedance-2.5", "bytedance/seedance-2.5"),
     ("seedance-2.0-mini", "bytedance/seedance-2.0-mini"),
@@ -198,6 +209,7 @@ async def test_models_without_character_route_block_before_submission(
 ):
     with Session(test_engine) as db:
         scene = _scene_with_portraits(db, tmp_path, model, resolution, mode="character")
+        scene.reference_image_path = None
         report = generation_service.scene_generation_preflight(scene, db, phase="video")
         assert not report["ready"]
         assert any("character references" in error for error in report["errors"])
@@ -208,16 +220,73 @@ async def test_models_without_character_route_block_before_submission(
 
 
 @pytest.mark.asyncio
-async def test_h3_invalid_720p_warns_and_uses_same_fallback_for_price_and_submit(
+async def test_grok_counts_all_named_cast_before_submitting_over_limit(test_engine, tmp_path, submitted_payloads):
+    with Session(test_engine) as db:
+        scene = _scene_with_portraits(db, tmp_path, "grok-imagine-video-1.5", "720p", mode="character")
+        for index in range(14):
+            name = f"Cast{index}"
+            image = tmp_path / f"{name}.jpg"
+            image.write_bytes(name.encode())
+            db.add(Character(project_id=scene.project_id, name=name, description="Guest", reference_image_path=str(image)))
+            scene.video_prompt += " " + name
+        db.add(scene)
+        db.commit()
+        report = generation_service.scene_generation_preflight(scene, db, phase="video")
+        assert not report["ready"]
+        assert any("at most 14" in error and "15 are selected" in error for error in report["errors"])
+        with pytest.raises(RuntimeError, match="at most 14"):
+            await generation_service._run_pipeline(scene, db, test_engine, phase="video")
+        assert not submitted_payloads and not db.exec(select(GenerationJob)).all()
+
+
+@pytest.mark.asyncio
+async def test_invalid_720p_stops_instead_of_submitting_lower_resolution(
     test_engine, tmp_path, submitted_payloads,
 ):
     with Session(test_engine) as db:
         scene = _scene_with_portraits(db, tmp_path, "hailuo-3-max", "720p")
         report = generation_service.scene_generation_preflight(scene, db, phase="video")
+        assert not report["ready"]
+        assert any("720p" in error and "480p" in error for error in report["errors"])
+        with pytest.raises(RuntimeError, match="720p"):
+            await generation_service._run_pipeline(scene, db, test_engine, phase="video")
+        assert not submitted_payloads
+
+
+@pytest.mark.parametrize("model", ["wan-2.7", "kling-v3.0-pro", "kling-v3.0-std", "seedance-1.5-pro"])
+@pytest.mark.asyncio
+async def test_missing_openrouter_route_does_not_send_song_or_pay_for_still(test_engine, tmp_path, submitted_payloads, model):
+    with Session(test_engine) as db:
+        scene = _scene_with_portraits(db, tmp_path, model, "720p")
+        scene.reference_image_path = None
+        report = generation_service.scene_generation_preflight(scene, db, phase="all")
+        assert not report["ready"]
+        assert any("OpenRouter" in error for error in report["errors"])
+        with pytest.raises(RuntimeError, match="OpenRouter"):
+            await generation_service._run_pipeline(scene, db, test_engine, phase="all")
+        assert not submitted_payloads and not scene.audio_sync_enabled
+
+
+@pytest.mark.parametrize("model", ["happywan", "happywan-prime", "seedance-2.6", "seedance-2.5-flash",
+                                   "grok-imagine-video-1.5", "veo-3.1", "hailuo-3-max"])
+@pytest.mark.asyncio
+async def test_selected_end_frame_reaches_provider(test_engine, tmp_path, submitted_payloads, model):
+    with Session(test_engine) as db:
+        scene = _scene_with_portraits(db, tmp_path, model, "768p" if model == "hailuo-3-max" else "720p")
+        target = Path(settings.storage_dir) / "target.png"
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_bytes(b"selected final frame")
+        scene.target_end_frame_path = str(target)
+        scene.audio_end = 8
+        report = generation_service.scene_generation_preflight(scene, db, phase="video")
         assert report["ready"], report["errors"]
-        assert any("720p" in warning and "480p" in warning for warning in report["warnings"])
-        assert report["estimated_video_cost"] == pytest.approx(0.25)
         await generation_service._run_pipeline(scene, db, test_engine, phase="video")
-        assert submitted_payloads[0]["resolution"] == "480p"
-        job = db.exec(select(GenerationJob)).one()
-        assert job.cost_usd == pytest.approx(report["estimated_video_cost"])
+        payload = submitted_payloads[0]
+        assert "input_references" not in payload
+        frames = payload["frame_images"]
+        assert [x["frame_type"] for x in frames] == ["first_frame", "last_frame"]
+        assert _image_bytes(frames[1]) == b"selected final frame"
+        if model == "grok-imagine-video-1.5":
+            assert report["estimated_video_cost"] == pytest.approx(8 * 0.14 + 0.02)
+        if model == "veo-3.1":
+            assert payload["provider"]["options"]["google-vertex"]["parameters"]["personGeneration"] == "allow_adult"

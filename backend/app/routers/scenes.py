@@ -10,12 +10,12 @@ from pydantic import BaseModel, Field
 from typing import Optional
 
 from app.database import engine, get_session
-from app.models import Scene, SceneAsset, ScenePromptVersion, Song, Project, Character, GenerationJob
-from app.config import settings, VIDEO_MODELS, video_durations, video_uses_audio_input
+from app.models import Scene, SceneAsset, ScenePromptVersion, SceneReference, Song, Project, Character, GenerationJob
+from app.config import DIRECTOR_MAX_SECONDS, FAL_FRAME_AUDIO_ROUTES, settings, VIDEO_MODELS, video_durations, video_uses_audio_input
 from app.services import openrouter, pricing
 from app.services.image_models import apply_image_settings
 from app.services.video_defaults import apply_video_settings
-from app.services.end_frame import target_end_frame, extract_anchor
+from app.services.end_frame import target_end_frame, extract_anchor, ensure_end_frame_supported
 from app.services.media_files import (
     MAX_IMAGE_UPLOAD_BYTES,
     IMAGE_EXTENSIONS,
@@ -232,12 +232,13 @@ class SceneCreate(BaseModel):
     description: Optional[str] = None
     video_prompt: Optional[str] = None
     image_prompt: Optional[str] = None
-    video_model: str = "kling-v3.0-pro"
+    video_model: str = "wan-3.0"
     image_model: str = "gemini-3.1-flash-image"
     resolution: str = "720p"
     align_to_beats: bool = True
     audio_sync_enabled: bool = False
     video_reference_mode: str = "frame"
+    chain_from_prev: bool = False
     lyrics_segment: Optional[str] = None
 
 
@@ -274,7 +275,7 @@ class SceneTimingUpdate(BaseModel):
     video_model_override: Optional[bool] = None
     video_reference_mode: Optional[str] = None
     chain_from_prev: Optional[bool] = None
-    duration: float = Field(gt=0, le=60, allow_inf_nan=False)
+    duration: float = Field(gt=0, le=DIRECTOR_MAX_SECONDS, allow_inf_nan=False)
     video_model: Optional[str] = None
     resolution: Optional[str] = None
     audio_sync_enabled: Optional[bool] = None
@@ -285,18 +286,20 @@ class EndFrameUpdate(BaseModel):
 
 
 class ExpandPromptsRequest(BaseModel):
-    llm_model: Optional[str] = None  # default: google/gemini-3-flash-preview
+    llm_model: Optional[str] = None
 
 
 class GenerateBatchRequest(BaseModel):
     timing_mode: str = Field(default="fixed", pattern="^(fixed|adaptive)$")
+    video_reference_mode: str = Field(default="frame", pattern="^(frame|character)$")
+    chain_scenes: bool = False
     video_model: Optional[str] = None
     resolution: Optional[str] = None
     audio_sync_enabled: Optional[bool] = None
     plan_token: Optional[str] = Field(default=None, max_length=100)
     project_id: int
     song_id: int
-    target_scene_duration: int = Field(default=8, ge=1, le=60)
+    target_scene_duration: int = Field(default=8, ge=1, le=DIRECTOR_MAX_SECONDS)
     llm_model: Optional[str] = None
     story_seed: Optional[str] = None
     # Where in the global scene list this batch fills. Frontend starts at 0
@@ -333,8 +336,16 @@ def create_scene(data: SceneCreate, db: Session = Depends(get_session)):
     payload.update(explicit_video or {"video_model_override": False})
     apply_video_settings(scene, payload, db)
     _validate_video_settings(scene, payload, db)
+    if data.chain_from_prev:
+        previous = db.exec(select(Scene).where(
+            Scene.project_id == data.project_id, Scene.order == data.order - 1
+        )).first()
+        if not previous or data.video_reference_mode == "character":
+            raise HTTPException(400, "Chaining needs a previous scene and a first-frame input.")
     for key, value in payload.items():
         setattr(scene, key, value)
+    if data.lyrics_segment is None:
+        scene.lyrics_segment = _scene_lyrics(db, scene)
     db.add(scene)
     db.flush()
     for prompt_type, prompt in (("image", data.image_prompt), ("video", data.video_prompt)):
@@ -343,6 +354,18 @@ def create_scene(data: SceneCreate, db: Session = Depends(get_session)):
     db.commit()
     db.refresh(scene)
     return scene
+
+
+def _scene_lyrics(db: Session, scene: Scene) -> str | None:
+    """Keep the saved words aligned for manual additions and boundary edits."""
+    from app.services.audio_analysis import words_in_range
+    song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
+    if song and song.transcription_json:
+        try:
+            return words_in_range(json.loads(song.transcription_json), scene.audio_start, scene.audio_end)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return scene.lyrics_segment
 
 
 @router.get("/{scene_id}")
@@ -358,7 +381,7 @@ def _validate_video_settings(scene: Scene, payload: dict, db: Session, *, projec
         from app.services.kling_elements import resolve_elements
         bindings = payload.pop("kling_elements")
         try:
-            resolve_elements(scene, db, bindings)
+            resolve_elements(scene, db, bindings, config=VIDEO_MODELS.get(payload.get("video_model", scene.video_model), {}))
         except RuntimeError as exc:
             raise HTTPException(400, str(exc)) from exc
         payload["kling_elements_json"] = json.dumps(bindings)
@@ -399,7 +422,11 @@ def _validate_video_settings(scene: Scene, payload: dict, db: Session, *, projec
         audio_active = video_uses_audio_input(selected_cfg, requested_audio)
         supported = video_durations(selected_cfg, audio_active)
         if proposed_duration not in supported:
-            supported_label = ", ".join(f"{value}s" for value in supported)
+            supported_label = (
+                f"{supported[0]}–{supported[-1]}s"
+                if len(supported) > 20 and supported == list(range(supported[0], supported[-1] + 1))
+                else ", ".join(f"{value}s" for value in supported)
+            )
             raise HTTPException(
                 400,
                 f"{selected_cfg.get('name', proposed_model)} cannot render this "
@@ -474,16 +501,7 @@ def update_scene(scene_id: int, data: SceneUpdate, db: Session = Depends(get_ses
     # timestamps so the planner-side prompts and AI Expand always see the
     # actual lyrics that play during this scene.
     if boundary_changed:
-        song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
-        if song and song.transcription_json:
-            try:
-                words = json.loads(song.transcription_json)
-                from app.services.audio_analysis import words_in_range
-                sliced = words_in_range(words, float(scene.audio_start), float(scene.audio_end))
-                if sliced:
-                    scene.lyrics_segment = sliced
-            except Exception:
-                pass
+        scene.lyrics_segment = _scene_lyrics(db, scene)
 
     db.add(scene)
     db.commit()
@@ -525,9 +543,10 @@ def set_end_frame(scene_id: int, data: EndFrameUpdate, db: Session = Depends(get
             if not source.video_path or not active_video_timing_matches(db, source):
                 raise HTTPException(400, "Source scene needs an active video for its current timing")
             destination = upload_destination(scene.project_id, "extracted", f"scene_{scene.id}_end_target", "png")
-            candidate = scene.model_copy(update={"target_end_frame_path": source.video_path})
-            target_end_frame(candidate, VIDEO_MODELS.get(scene.video_model, {}))
+            config = VIDEO_MODELS.get(scene.video_model, {})
+            ensure_end_frame_supported(scene, config)
             extract_anchor(source.video_path, destination)
+            target_end_frame(scene.model_copy(update={"target_end_frame_path": destination}), config)
             scene.target_end_frame_path = destination
             scene.target_end_frame_source_scene_id = source.id
         db.add(scene)
@@ -685,7 +704,6 @@ def delete_all_scenes(project_id: int, db: Session = Depends(get_session)):
 
 
 def _planning_video_settings(req, project, db, duration=None):
-    from app.services.video_capabilities import video_capability_routes
     key = req.video_model or project.default_video_model
     config = VIDEO_MODELS.get(key)
     if not config or config.get("available") is False:
@@ -693,12 +711,26 @@ def _planning_video_settings(req, project, db, duration=None):
     if req.audio_sync_enabled and not config.get("supports_audio_input"):
         raise HTTPException(400, "This video model does not accept an audio reference. Turn it off or choose another model before planning.")
     audio = video_uses_audio_input(config, bool(req.audio_sync_enabled))
-    route = next((r for r in video_capability_routes(config) if r["mode"] == ("audio" if audio else "frame")), None)
+    if audio and req.video_reference_mode == "character":
+        raise HTTPException(400, "Choose the song reference mode to plan with audio.")
+    mode = "audio" if audio else req.video_reference_mode
+    route = next((r for r in video_capability_routes(config) if r["mode"] == mode), None)
     if not route or not route["durations"]:
-        raise HTTPException(400, "This model has no connected planning mode.")
+        raise HTTPException(400, "This video model does not support the selected inputs.")
+    if req.chain_scenes and not route["firstFrame"]:
+        raise HTTPException(400, "Choose a mode with first-frame support to chain scenes.")
+    if req.chain_scenes:
+        route = {**route, "continuity": "Each scene after the first will use the previous video's final frame. Continue the same camera movement and action from that composition."}
+    if config.get("audio_input_mode") == "h3_director":
+        route = {**route, "motionScript": (
+            "For a long take, write a concise opening video prompt and append [DIRECTOR TIMELINE] on its own line. "
+            "Use 1–62 short lines after it, each starting with an increasing whole-second offset relative to THIS clip, "
+            "e.g. 8s The camera settles. Keep every offset below the clip length. Carry forward each changed state. "
+            "Do not repeat previous actions or reintroduce departed subjects. No other sections after the timeline."
+        )}
     resolution = req.resolution or (project.default_video_resolution if project.default_video_resolution in route["resolutions"] else route["resolutions"][0])
     candidate = Scene(project_id=project.id, order=1, audio_start=0, audio_end=duration or route["durations"][0])
-    values = {"video_model": key, "resolution": resolution, "audio_sync_enabled": audio, "video_reference_mode": "frame"}
+    values = {"video_model": key, "resolution": resolution, "audio_sync_enabled": audio, "video_reference_mode": req.video_reference_mode}
     _validate_video_settings(candidate, values, db)
     return key, resolution, audio, route
 
@@ -723,6 +755,7 @@ async def _generate_adaptive_batch(req, db):
     signature = song_signature(song)
     settings_snapshot = {"video_model": key, "resolution": resolution, "audio_sync_enabled": audio,
                          "song_signature": signature, "preferred_length": req.target_scene_duration,
+                         "video_reference_mode": req.video_reference_mode, "chain_scenes": req.chain_scenes,
                          "brief": resolve_story_brief(req.story_seed, project.story_seed, project.description),
                          "style": project.style or "", "aspect_ratio": project.aspect_ratio,
                          "cast": [{"id": c.id, "name": c.name, "description": c.description} for c in cast]}
@@ -735,6 +768,9 @@ async def _generate_adaptive_batch(req, db):
             saved = None
         if not isinstance(saved, dict) or project.scene_length_mode != "adaptive":
             raise HTTPException(409, "No saved variable-length outline exists. Start a new scene plan.")
+        # Outlines saved before the mode picker always planned independent frame shots.
+        saved.setdefault("video_reference_mode", "frame")
+        saved.setdefault("chain_scenes", False)
         if req.plan_token and req.plan_token != project.scene_plan_token:
             raise HTTPException(409, "The saved plan belongs to another planning run. Refresh before continuing.")
         if any(saved.get(name) != value for name, value in settings_snapshot.items()) or (project.default_video_model, project.default_video_resolution) != (key, resolution):
@@ -764,7 +800,7 @@ async def _generate_adaptive_batch(req, db):
             bpm=song.bpm or 120, key=song.key or "C", sections=parsed(song.sections_json, []), beats=parsed(song.beats_json, []),
             words=parsed(song.transcription_json, []), characters=[{"name": c.name, "description": c.description} for c in cast],
             target_scene_duration=req.target_scene_duration, duration=song.duration,
-            llm_model=req.llm_model or "google/gemini-3-flash-preview",
+            llm_model=req.llm_model or settings.default_llm_model,
             story_seed=resolve_story_brief(req.story_seed, project.story_seed, project.description),
             theme_analysis=parsed(song.theme_analysis, {}), full_lyrics=song.lyrics,
             previous_scenes=[{"order": s.order, "audio_start": s.audio_start, "audio_end": s.audio_end,
@@ -778,7 +814,7 @@ async def _generate_adaptive_batch(req, db):
             song=song, project=project, characters=cast,
             brief=resolve_story_brief(req.story_seed, project.story_seed, project.description),
             preferred_length=req.target_scene_duration, route=route, batch_size=req.batch_size,
-            llm_model=req.llm_model or "google/gemini-3-flash-preview",
+            llm_model=req.llm_model or settings.default_llm_model,
         )
         # Validate at the persistence boundary too; tests and future adapters
         # cannot bypass model limits or erase a plan with malformed prompts.
@@ -811,6 +847,7 @@ async def _generate_adaptive_batch(req, db):
         start, end = batch_windows[index]
         scene = Scene(project_id=project.id, order=req.start_index + index + 1, audio_start=start, audio_end=end,
                       description=item["description"], video_model=key, image_model=project.default_image_model,
+                      video_reference_mode=req.video_reference_mode, chain_from_prev=req.chain_scenes and req.start_index + index > 0,
                       resolution=resolution, audio_sync_enabled=audio, prompts_expanded=True,
                       lyrics_segment=words_in_range(words, start, end) if words else "")
         db.add(scene); db.flush()
@@ -863,8 +900,6 @@ async def _generate_scene_batch_impl(req: GenerateBatchRequest, db: Session):
             raise HTTPException(400, "start_index must be zero or greater")
         if req.batch_size < 1 or req.batch_size > 10:
             raise HTTPException(400, "batch_size must be between 1 and 10")
-        if req.target_scene_duration < 1 or req.target_scene_duration > 60:
-            raise HTTPException(400, "target_scene_duration must be between 1 and 60 seconds")
         if req.timing_mode == "adaptive":
             return await _generate_adaptive_batch(req, db)
         song = db.get(Song, req.song_id)
@@ -919,7 +954,8 @@ async def _generate_scene_batch_impl(req: GenerateBatchRequest, db: Session):
         if req.start_index > 0 and (project.scene_length_mode == "adaptive" or (selected_key, selected_resolution) != (project.default_video_model, project.default_video_resolution)):
             raise HTTPException(409, "Planning mode, model or quality changed. Continue with the saved planning settings or start a new plan.")
         try:
-            windows = compute_scene_windows(song.duration or 0, req.target_scene_duration)
+            windows = compute_scene_windows(song.duration or 0, req.target_scene_duration,
+                                            max_duration=max(selected_route["durations"]))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         if req.start_index == 0:
@@ -1013,7 +1049,7 @@ async def _generate_scene_batch_impl(req: GenerateBatchRequest, db: Session):
             characters=char_dicts,
             target_scene_duration=req.target_scene_duration,
             duration=song.duration or 0,
-            llm_model=req.llm_model or "google/gemini-3-flash-preview",
+            llm_model=req.llm_model or settings.default_llm_model,
             story_seed=resolve_story_brief(req.story_seed, project.story_seed, project.description),
             theme_analysis=theme_analysis,
             full_lyrics=song.lyrics,
@@ -1106,6 +1142,8 @@ async def _generate_scene_batch_impl(req: GenerateBatchRequest, db: Session):
                 image_prompt=sd.get("image_prompt"),
                 lyrics_segment=lyrics,
                 video_model=selected_key,
+                video_reference_mode=req.video_reference_mode,
+                chain_from_prev=req.chain_scenes and order > 1,
                 image_model=project.default_image_model,
                 resolution=default_res,
                 audio_sync_enabled=selected_audio,
@@ -1349,7 +1387,7 @@ async def expand_prompts(
             ) if scene.chain_from_prev else scene.reference_image_path,
             target_end_frame_path=scene.target_end_frame_path,
             scene_image_role=_scene_prompt_image_role(scene),
-            llm_model=(req.llm_model if req else None) or "google/gemini-3-flash-preview",
+            llm_model=(req.llm_model if req else None) or settings.default_llm_model,
         )
         # Only overwrite if the LLM gave us a non-empty string — never clobber
         # existing prompts with empty strings from a flaky response.
@@ -1407,7 +1445,7 @@ async def expand_prompts(
 
 
 class ContinuationPromptRequest(BaseModel):
-    llm_model: Optional[str] = None  # default: google/gemini-3-flash-preview
+    llm_model: Optional[str] = None
 
 
 @router.post("/{scene_id}/continuation-prompt")
@@ -1547,7 +1585,7 @@ async def generate_continuation_prompt(
             scene_order=scene.order,
             target_end_frame_path=scene.target_end_frame_path,
             scene_image_role=scene_image_role,
-            llm_model=(req.llm_model if req else None) or "google/gemini-3-flash-preview",
+            llm_model=(req.llm_model if req else None) or settings.default_llm_model,
         )
 
         new_vp = (prompts.get("video_prompt") or "").strip()
@@ -1657,7 +1695,7 @@ async def soften_scene_prompt(
         raw_prompt=raw,
         style=project.style if project else "",
         error_message=scene.error_message or "",
-        llm_model=req.llm_model or "google/gemini-3-flash-preview",
+        llm_model=req.llm_model or settings.default_llm_model,
     )
     new_text = (result.get("softened") or "").strip()
     if not new_text:
@@ -1782,6 +1820,11 @@ def _scenes_with_urls(scenes: list[Scene], db: Session) -> list[dict]:
     scene_ids = [scene.id for scene in scenes]
     assets_by_scene: dict[int, list[SceneAsset]] = {}
     prompts_by_scene: dict[int, list[ScenePromptVersion]] = {}
+    references_by_scene: dict[int, list[SceneReference]] = {}
+    for reference in db.exec(
+        select(SceneReference).where(SceneReference.scene_id.in_(scene_ids)).order_by(SceneReference.id)
+    ).all():
+        references_by_scene.setdefault(reference.scene_id, []).append(reference)
     for asset in db.exec(
         select(SceneAsset).where(SceneAsset.scene_id.in_(scene_ids))
         .order_by(SceneAsset.created_at.desc(), SceneAsset.id.desc())
@@ -1796,6 +1839,7 @@ def _scenes_with_urls(scenes: list[Scene], db: Session) -> list[dict]:
         _scene_with_urls(
             scene, assets=assets_by_scene.get(scene.id, []),
             prompt_versions=prompts_by_scene.get(scene.id, []),
+            visual_references=references_by_scene.get(scene.id, []),
         ) for scene in scenes
     ]
 
@@ -1804,6 +1848,7 @@ def _scene_with_urls(
     scene: Scene, db: Optional[Session] = None,
     *, assets: list[SceneAsset] | None = None,
     prompt_versions: list[ScenePromptVersion] | None = None,
+    visual_references: list[SceneReference] | None = None,
 ) -> dict:
     # Commit expires ORM fields. model_dump() does not reload them, so a
     # just-saved planning batch otherwise loses id/timing/model in its reply.
@@ -1811,6 +1856,10 @@ def _scene_with_urls(
     if db is not None and sa_inspect(scene).expired:
         db.refresh(scene)
     d = scene.model_dump()
+    from app.services.visual_references import visual_reference_to_dict
+    if visual_references is None and db is not None:
+        visual_references = db.exec(select(SceneReference).where(SceneReference.scene_id == scene.id).order_by(SceneReference.id)).all()
+    d["visual_references"] = [visual_reference_to_dict(reference) for reference in visual_references or []]
     d["kling_elements"] = json.loads(scene.kling_elements_json or "[]")
     d["reference_image_url"] = _to_storage_url(scene.reference_image_path)
     d["video_url"] = _to_storage_url(scene.video_path)
@@ -2053,7 +2102,7 @@ def download_first_frame(scene_id: int, db: Session = Depends(get_session)):
 
 
 @router.get("/{scene_id}/preview-video")
-def preview_scene_video(scene_id: int, db: Session = Depends(get_session)):
+def preview_scene_video(scene_id: int, db: Session = Depends(get_session), download: bool = False):
     """Serve a cached clip with only the original song, using one media clock."""
     try:
         scene = db.get(Scene, scene_id)
@@ -2062,6 +2111,8 @@ def preview_scene_video(scene_id: int, db: Session = Depends(get_session)):
         from app.services.scene_preview import prepare_scene_preview
         from app.services.urls import to_storage_url
         path = prepare_scene_preview(scene, db)
+        if download:
+            return FileResponse(path, media_type="video/mp4", filename=f"scene-{scene.order}-with-song.mp4")
         return RedirectResponse(to_storage_url(path), headers={"Cache-Control": "no-store"})
     except HTTPException:
         raise
@@ -2071,15 +2122,16 @@ def preview_scene_video(scene_id: int, db: Session = Depends(get_session)):
 
 
 @router.get("/{scene_id}/audio-chunk")
-async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session)):
-    """Download the same audio window and encoding used by the selected route."""
+async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session), preview: bool = False):
+    """Preview the full edit or download the provider-specific audio input."""
     scene = db.get(Scene, scene_id)
     if not scene:
         raise HTTPException(404, "Scene not found")
     from app.services.generation_service import _extract_audio_segment
     config = VIDEO_MODELS.get(scene.video_model, {})
     audio_active = video_uses_audio_input(config, scene.audio_sync_enabled)
-    lossless = audio_active and config.get("audio_input_mode") in ("wan_i2v", "ltx_a2v", "wan_r2v", "heygen_r2v")
+    # Keep the whole scene for playback, even when a provider requires a shorter input.
+    lossless = preview or (audio_active and config.get("audio_input_mode") in (*FAL_FRAME_AUDIO_ROUTES, "wan_r2v", "heygen_r2v"))
     duration = scene.audio_end - scene.audio_start
     limit = duration - 0.15 if audio_active and not lossless else duration
     try:
@@ -2088,6 +2140,8 @@ async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session)
         raise HTTPException(500, f"Audio slice failed ({type(e).__name__}: {str(e)[:200]})")
     if not os.path.exists(path):
         raise HTTPException(500, "Audio slice helper returned a path that doesn't exist on disk.")
+    if preview:
+        return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-cache"})
     return FileResponse(
         path,
         media_type="audio/wav" if lossless else "audio/mpeg",

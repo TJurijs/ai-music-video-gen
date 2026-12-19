@@ -3,7 +3,8 @@ from contextlib import contextmanager
 from sqlalchemy import event
 from sqlmodel import Session
 
-from app.models import Character, CharacterAsset, Project, Scene, SceneAsset, ScenePromptVersion, Song
+from app.config import settings
+from app.models import Character, CharacterAsset, Project, Scene, SceneAsset, ScenePromptVersion, SceneReference, Song
 from app.routers.projects import get_project, list_projects
 from app.routers.scenes import list_scenes
 
@@ -42,6 +43,10 @@ def seed_project(db, name, scene_count):
         db.flush()
         db.add(SceneAsset(scene_id=scene.id, asset_type="image", file_path=f"{name}/{order}.jpg"))
         db.add(ScenePromptVersion(scene_id=scene.id, prompt_type="image", text=f"{name} {order}", source="manual"))
+        db.add(SceneReference(
+            scene_id=scene.id, role="location", usage="both", label=f"{name} location {order}",
+            file_path=f"{name}/reference-{order}.png", source_kind="upload",
+        ))
     db.commit()
     return project_id
 
@@ -63,6 +68,61 @@ def test_project_list_counts_with_fixed_query_count(test_engine):
         assert by_id[second]["scenes_done"] == 10
         empty = next(project for project in projects if project["name"] == "Empty")
         assert empty["scene_count"] == empty["song_count"] == empty["scenes_done"] == 0
+        assert empty["cover_url"] is None
+        assert empty["plan_versions"] == [{
+            "id": empty["id"], "name": "V1 · Original", "scene_count": 0, "scenes_done": 0, "cover_url": None,
+        }]
+
+
+def test_project_cards_keep_covers_and_counts_specific_to_each_version(test_engine, monkeypatch, tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    monkeypatch.setattr(settings, "storage_dir", str(root))
+    monkeypatch.setattr(settings, "public_base_url", "http://studio.local")
+    still, ending = root / "still.png", root / "last.jpg"
+    still.write_bytes(b"still")
+    ending.write_bytes(b"last")
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"outside")
+    with Session(test_engine) as db:
+        original = Project(name="Metro")
+        db.add(original)
+        db.flush()
+        original_id = original.id
+        db.add_all([Song(project_id=original_id, title=title) for title in ("Track", "Alternate")])
+        versions = [Project(name="Metro", plan_version_name=name, plan_version_root_id=original_id)
+                    for name in ("Test", "Full", "Empty")]
+        db.add_all(versions)
+        db.flush()
+        test_id, full_id, empty_id = [version.id for version in versions]
+
+        def add(project_id, order, still_path=None, final_path=None, status="pending"):
+            db.add(Scene(project_id=project_id, order=order, audio_start=(order - 1) * 8, audio_end=order * 8,
+                         reference_image_path=str(still_path) if still_path else None,
+                         extracted_last_frame_path=str(final_path) if final_path else None, status=status))
+
+        add(original_id, 2, None, ending)
+        add(original_id, 1, still, ending, "done")
+        add(test_id, 1, root / "missing.png", ending, "done")
+        add(full_id, 1, outside)
+        add(full_id, 2, still)
+        db.commit()
+        other = seed_project(db, "Other", 2)
+
+    with Session(test_engine) as db, counted_selects(test_engine) as queries:
+        projects = {p["id"]: p for p in list_projects(db)}
+        assert len(queries) == 3
+        assert set(projects) == {original_id, other}
+        card = projects[original_id]
+        assert (card["song_count"], card["scene_count"], card["scenes_done"]) == (2, 2, 1)
+        assert card["cover_url"] == "http://studio.local/storage/still.png"
+        assert card["plan_versions"] == [
+            {"id": original_id, "name": "V1 · Original", "scene_count": 2, "scenes_done": 1, "cover_url": card["cover_url"]},
+            {"id": test_id, "name": "Test", "scene_count": 1, "scenes_done": 1,
+             "cover_url": f"http://studio.local/storage/last.jpg?v={int(ending.stat().st_mtime)}"},
+            {"id": full_id, "name": "Full", "scene_count": 2, "scenes_done": 0, "cover_url": card["cover_url"]},
+            {"id": empty_id, "name": "Empty", "scene_count": 0, "scenes_done": 0, "cover_url": None},
+        ]
 
 
 def test_project_histories_are_batched_and_do_not_leak_between_projects(test_engine):
@@ -72,15 +132,23 @@ def test_project_histories_are_batched_and_do_not_leak_between_projects(test_eng
 
     with Session(test_engine) as db, counted_selects(test_engine) as queries:
         project = get_project(project_id, db)
-        assert len(queries) == 7  # project, song, scenes, characters, portraits, assets, prompts
+        assert len(queries) == 8  # project, song, scenes, characters, portraits, assets, prompts, references
         assert len(project["scenes"]) == 20
         assert len(project["characters"][0]["portraits"]) == 1
         for scene in project["scenes"]:
-            assert len(scene["assets"]) == len(scene["prompt_versions"]) == 1
+            assert len(scene["assets"]) == len(scene["prompt_versions"]) == len(scene["visual_references"]) == 1
             assert scene["assets"][0]["scene_id"] == scene["id"]
             assert scene["prompt_versions"][0]["text"].startswith("Wanted ")
+            reference = scene["visual_references"][0]
+            assert reference["scene_id"] == scene["id"]
+            assert reference["label"] == f"Wanted location {scene['order']}"
+            assert reference["usage"] == "both"
+            assert "file_path" not in reference
 
     with Session(test_engine) as db, counted_selects(test_engine) as queries:
         scenes = list_scenes(project_id, db)
-        assert len(queries) == 3
+        assert len(queries) == 4  # scenes, assets, prompts, references
         assert [scene["order"] for scene in scenes] == list(range(1, 21))
+        assert [scene["visual_references"][0]["label"] for scene in scenes] == [
+            f"Wanted location {order}" for order in range(1, 21)
+        ]

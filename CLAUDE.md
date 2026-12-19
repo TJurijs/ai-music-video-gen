@@ -21,7 +21,8 @@ Provider catalog flags alone do not prove that an input is connected.
   where supported. These modes are exclusive. Wan 3.0 frame mode also
   accepts an optional target end frame, with audio reference off.
 - **fal audio reference:** Wan 2.7 and LTX 2.5 Fast use a first frame plus
-  the scene's song segment. Seedance and Wan 3.0 audio routes use scene
+  the scene's song segment. Wan 2.7 also accepts an optional target last frame
+  on this route. Seedance and Wan 3.0 audio routes use scene
   images and character portraits as loose references, not exact first
   frames. Image limits, lengths and qualities vary by route.
 - **HeyGen:** image-to-video or reference-to-video, with an optional song
@@ -29,11 +30,46 @@ Provider catalog flags alone do not prove that an input is connected.
   OpenRouter or fal semantics.
 - **fal Kling 3.0 / O3:** separate provider keys. Frame mode combines the
   first frame, optional last frame and up to 3 explicitly selected Elements.
-  Each Element pins a front portrait asset plus 1–3 additional portrait assets;
+  Each Element pins a front image plus 1–3 additional images, either from
+  saved portrait assets or attached character snapshots grouped by name;
   named locations/cast are never implicitly added. O3 supports entering
   characters; V3 binding is intended for subjects visible in supplied frames.
-  No uploaded audio, video Elements, loose image references or generated sound
-  are connected. Preserve the saved payload and queue URLs on resume.
+  O3 additionally accepts individual portrait/location images in `image_urls`,
+  together with the first frame. A lone attached character front view uses this
+  input and is labeled `@ImageN`; adding extra views under the same name creates
+  an `@ElementN` instead. The app limits O3 to 4 combined images/Elements, with
+  at most 3 multi-view Elements. V3 still requires complete multi-view Elements.
+  No uploaded audio, video Elements or generated sound are connected.
+  Preserve the saved payload and queue URLs on resume.
+
+**Shared visual inputs:** `SceneReference` stores immutable image snapshots from
+uploads, saved scene image versions, portrait versions, or a precise video timestamp
+(optionally cropped). Each attachment has a `character` or `location` role and an
+`image`, `video`, or `both` usage. `reference_inputs.py` resolves only the requested
+phase. Matching explicit character names replace implicit named portraits for that
+phase; location images never replace cast. Label each sent image in the outgoing
+prompt and preserve provenance in job/asset metadata. Reject unsupported combinations
+and combined image limits before generating anything; never quietly drop attachments.
+Kling V3 accepts grouped character views; O3 also accepts individual character/location images. First/last-frame
+choices are separate exact-frame inputs, not ordinary references. Source regeneration
+or deletion must not change a saved snapshot. Saved jobs resume their original inputs.
+
+**AI reference images:** Add image → Generate with AI uses a separate image job
+(`request_json.route="reference-image"`, no scene render claim). Snapshot all chosen
+guide versions before submission; never silently omit one. The client request UUID
+is idempotent, including failed/interrupted jobs. Never auto-retry a paid image call.
+Persist provider usage and original output before validating the result. Generated
+images remain in the project's AI-image library; only the explicit Add reference /
+Use as first/last frame action attaches them, through the same idle-state checks as
+other visual inputs. Store source_generation_job_id in snapshot provenance.
+
+Kling prompt tags are route-specific: `@ImageN` is connected only on fal O3;
+`@ElementN` is connected on fal Kling V3/O3. Flag unsupported tags immediately
+in draft scene settings, and block new paid work in preflight and the pipeline.
+Validate tag indices against current inputs on Kling routes. Never rewrite a saved
+prompt or reinterpret its numeric bindings silently; character names are translated
+into the connected Kling payload's tags at submission. Saved job resumes keep
+their original prompt and inputs.
 
 Native generated sound is different from following an existing song.
 Audio-reference support does not guarantee perfect singing synchronization;
@@ -363,8 +399,10 @@ needs visual review.
 
 `_detect_motion_offset()` used to trim leading frames per clip to mask
 old chaining's slow-ramp artifact. With old chaining gone, the trim
-silently shortened videos. **Removed.** Assembly is now a straight
-ffmpeg concat + audio mux, plus `-movflags +faststart`.
+silently shortened videos. **Removed.** Assembly now rounds each planned
+song boundary to the 24 fps output grid. It preserves opening frames and
+playback speed, trimming surplus tail frames or holding the last frame
+of a short clip so later cuts stay on the original song clock.
 
 ### Hardcoded `http://localhost:8010/storage/...` strings
 
@@ -486,6 +524,12 @@ Per-scene UI lives in `cells/generate/`:
   mounted and its dirty state visible so closing a panel cannot discard a draft
   or unlock generation. Avoid permanent cards for unsupported inputs or help.
 - `EndFramePicker.tsx` — supported ending targets from a scene or upload.
+- `VisualInputPicker.tsx` — shared image/video-frame/portrait/upload selector with
+  exact timestamp, crop, input role, and generation scope. `VisualReferenceStrip.tsx`
+  keeps attached thumbnails and Still/Video/Both choices visible in one compact row.
+  The scene settings and generation controls stay locked while the picker is open
+  or a reference mutation is pending. Backend `visual_inputs.py` rechecks idle state
+  after extraction and before committing; no capture can race a generation claim.
 - `FrameSlot.tsx` — left/right slot for image / video
 - `DescriptionWithPromptTooltip.tsx` — hover preview of the prompts the
   model will see

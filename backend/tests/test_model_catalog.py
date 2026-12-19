@@ -17,6 +17,9 @@ from app.services.generation_service import _closest_supported
 CATALOG = json.loads(
     (Path(__file__).parent / "fixtures/model_catalog_2026_09_17.json").read_text()
 )
+VIDEO_CATALOG = json.loads(
+    (Path(__file__).parent / "fixtures/openrouter_video_2026_12_18.json").read_text()
+)
 
 
 @pytest.mark.parametrize(
@@ -25,50 +28,88 @@ CATALOG = json.loads(
     ids=[key for key, cfg in VIDEO_MODELS.items() if cfg.get("provider", "openrouter") == "openrouter"],
 )
 def test_video_options_are_supported_by_provider_catalog(config):
-    provider = CATALOG["video"][config["model_id"]]
+    if config.get("available") is False or config.get("standard_unavailable_reason"):
+        assert config["model_id"] not in VIDEO_CATALOG["ids"]
+        return
+    provider = VIDEO_CATALOG["models"][config["model_id"]]
     assert set(config["durations"]) <= set(provider["supported_durations"])
     assert set(config["resolutions"]) <= set(provider["supported_resolutions"])
     assert set(config["aspects"]) <= set(provider["supported_aspect_ratios"])
     assert config["max_duration"] == max(config["durations"])
     for frame in ("first_frame", "last_frame"):
         if config[f"supports_{frame}"]:
-            frames = provider["supported_frame_images"]
-            if config["model_id"] == "alibaba/wan-3.0":
-                frames = json.loads((Path(__file__).parent / "fixtures/wan3_frames_2026_10_17.json").read_text())["supported_frame_images"]
-            assert frame in frames
+            assert frame in provider["supported_frame_images"]
     assert set(config["pricing"]) == set(config["resolutions"])
+    skus = provider["pricing_skus"]
+    for resolution, costs in config["pricing"].items():
+        res = resolution.lower()
+        if "video_tokens" in skus:
+            rate = float(skus.get(f"video_tokens_{res}", skus["video_tokens"]))
+            rate *= {"480p": 9607.5, "720p": 21600, "1080p": 48600, "4k": 194400}[res]
+        elif "cents_per_image_input" in skus:
+            assert config["input_image_price"] == float(skus["cents_per_image_input"]) / 100
+            rate = float(skus[f"cents_per_video_output_second_{res}"]) / 100
+        elif "cents_per_second_output" in skus:
+            rate = float(skus["cents_per_second_output"]) / 100
+        else:
+            rate = next(float(skus[name]) for name in (
+                f"duration_seconds_without_audio_{res}", "duration_seconds_without_audio",
+                f"duration_seconds_{res}", "duration_seconds"
+            ) if name in skus)
+        assert costs["without_audio"] == pytest.approx(rate)
+
+
+IMAGE_CATALOG = json.loads(
+    (Path(__file__).parent / "fixtures/openrouter_images_2026_12_18.json").read_text()
+)
 
 
 @pytest.mark.parametrize("config", IMAGE_MODELS.values(), ids=IMAGE_MODELS.keys())
-def test_enabled_image_models_support_the_chat_image_adapter(config):
+def test_enabled_image_models_support_their_selected_adapter(config):
     if config.get("available") is False:
         assert config.get("unavailable_reason")
         return
-    provider = CATALOG["chat"][config["model_id"]]
-    assert "image" in provider["architecture"]["output_modalities"]
-    if config.get("supports_reference_images"):
+    assert config["provider"] == "openrouter"
+    assert config["route"] in ("chat", "images")
+    if config["route"] == "chat":
+        provider = CATALOG["chat"][config["model_id"]]
+        assert "image" in provider["architecture"]["output_modalities"]
         assert "image" in provider["architecture"]["input_modalities"]
+    upstream = IMAGE_CATALOG["models"][config["model_id"]]
+    assert config["contract_verified_at"] == IMAGE_CATALOG["checked"]
+    assert {"16:9", "9:16", "1:1", "3:4", "4:3"} <= set(upstream["aspects"])
+    refs = upstream["input_references"]
+    assert config["supports_reference_images"] and refs["min"] == 0
+    assert config["max_reference_images"] == refs["max"]
+    assert config.get("reference_min_edge") == refs.get("min_edge")
+    assert config.get("reference_max_pixels") == refs.get("max_pixels")
+    if config.get("resolution"):
+        assert config["resolution"] in upstream["resolutions"]
+    if config.get("quality"):
+        assert config["quality"] in upstream["qualities"]
+    rates = upstream["pricing"]
+    if config["billing"] == "tokens":
+        assert any(p["billable"] == "output_image" and p["unit"] == "token" for p in rates)
+    else:
+        variant = f"{config['quality']}_{config['resolution'].lower()}" if config.get("quality") else None
+        rate = next(p for p in rates if p["billable"] == "output_image" and p.get("variant") == variant)
+        input_rate = next((p["cost_usd"] for p in rates if p["billable"] == "input_image"), 0)
+        assert rate["unit"] == "image"
+        assert rate["cost_usd"] == config["price_per_image"]
+        assert input_rate == config.get("price_per_reference", 0)
 
 
-@pytest.mark.parametrize(
-    "model",
-    ["gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image"],
+ASSISTANTS = json.loads(
+    (Path(__file__).parent / "fixtures/openrouter_assistants_2026_12_18.json").read_text()
 )
-def test_stable_gemini_images_advertise_standard_project_aspects(model):
-    provider = CATALOG["image"][IMAGE_MODELS[model]["model_id"]]
-    assert "image" in provider["architecture"]["output_modalities"]
-    assert {"16:9", "9:16", "1:1"} <= set(
-        provider["supported_parameters"]["aspect_ratio"]["values"]
-    )
-    assert provider["supported_parameters"]["input_references"]["max"] == 14
 
 
 @pytest.mark.parametrize("config", LLM_MODELS.values(), ids=LLM_MODELS.keys())
 def test_planning_models_support_json_and_visual_continuation(config):
-    provider = CATALOG["chat"][config["model_id"]]
-    assert "response_format" in provider["supported_parameters"]
-    assert "image" in provider["architecture"]["input_modalities"]
-    assert "text" in provider["architecture"]["output_modalities"]
+    provider = ASSISTANTS["models"][config["model_id"]]
+    assert provider["json"] and provider["vision"] and provider["text"]
+    assert config["input_per_million"] == pytest.approx(float(provider["prompt"]) * 1e6)
+    assert config["output_per_million"] == pytest.approx(float(provider["completion"]) * 1e6)
 
 
 @pytest.mark.parametrize("model", ["wan-3.0", "seedance-2.5"])
@@ -79,11 +120,17 @@ def test_new_long_scene_models_preserve_a_28_second_scene(model):
 @pytest.mark.parametrize(
     ("model", "resolution", "expected"),
     [
-        ("seedance-2.0-fast", "720p", 0.4536),
+        ("seedance-2.0-fast", "720p", 0.6048),
         ("seedance-2.0", "1080p", 1.8711),
         ("seedance-2.0", "4K", 3.888),
         ("seedance-2.0-mini", "720p", 0.378),
         ("seedance-2.5", "720p", 1.1556),
+        ("seedance-2.5", "1080p", 2.8431),
+        ("seedance-2.5-flash", "720p", 0.756),
+        ("seedance-2.6", "4K", 5.0544),
+        ("grok-imagine-video-1.5-lite", "720p", 0.16),
+        ("happywan", "720p", 0.5),
+        ("happywan-prime", "4K", 2.55),
         ("wan-3.0", "1080p", 1.0),
         ("hailuo-3-max", "768p", 0.4),
         ("runway-gen-4.5", "720p", 0.6),

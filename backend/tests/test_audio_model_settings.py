@@ -105,6 +105,8 @@ def test_wan_can_disable_song_sync_when_standard_route_supports_scene_length(tes
     ("ltx-2.5-fast", False, "1080p", 15, True),
     ("kling-v3.0-pro", False, "720p", 15, False),
     ("ltx-2.5-fast", False, "1080p", 2, True),
+    ("ltx-2.5-pro", True, "1080p", 5, True),
+    ("ltx-2.5-pro", False, "720p", 6, False),
 ])
 def test_new_chained_scene_preserves_duration_and_effective_audio_route(
     test_engine, model, audio_enabled, resolution, duration, expected_audio,
@@ -128,6 +130,26 @@ def test_new_chained_scene_preserves_duration_and_effective_audio_route(
         assert created.audio_end == 30 + 2 * duration
         assert result["duration"] == duration
         assert scene.audio_sync_enabled is audio_enabled
+
+
+@pytest.mark.parametrize("model,sync", [("seedance-2.0", True), ("wan-2.7", False), ("ltx-2.5-pro", True)])
+@pytest.mark.asyncio
+async def test_music_preview_plays_full_saved_window_without_a_render(test_engine, tmp_path, monkeypatch, model, sync):
+    path = tmp_path / "excerpt.wav"
+    path.write_bytes(b"fixture")
+
+    async def extract(scene, db, *, max_duration, lossless):
+        assert (scene.audio_start, scene.audio_end) == (32.375, 36)
+        assert max_duration == 3.625 and lossless
+        return str(path)
+
+    monkeypatch.setattr(generation_service, "_extract_audio_segment", extract)
+    with Session(test_engine) as db:
+        scene = _scene(db, video_model=model, audio_sync_enabled=sync, audio_start=32.375, audio_end=36)
+        response = await download_audio_chunk(scene.id, db, preview=True)
+    assert response.media_type == "audio/wav"
+    assert "content-disposition" not in response.headers
+    assert "no-cache" in response.headers["cache-control"]
 
 
 @pytest.mark.parametrize("model,audio_enabled,duration,lossless,media_type,extension", [

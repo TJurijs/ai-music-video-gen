@@ -9,8 +9,8 @@ Three video providers, picked per scene:
 
 2) fal audio-driven video (opt-in via `scene.audio_sync_enabled`). Seedance
    and Wan 3 R2V use the song slice + character references with no exact first frame;
-   Wan 2.7 I2V and LTX 2.5 Fast A2V use the song slice + scene/chained
-   first frame. LTX always requires audio input.
+   Wan 2.7 I2V and LTX 2.5 Fast/Pro A2V use the song slice + scene/chained
+   first frame. LTX Pro also offers a separate frame-only route.
 
 3) Direct HeyGen Video 1: exact first-frame animation, character references,
    or the scene song plus named character portraits and a composition still.
@@ -32,15 +32,17 @@ from datetime import datetime
 from functools import lru_cache
 import httpx
 from sqlmodel import Session, select, or_, and_
-from app.config import settings, VIDEO_MODELS, IMAGE_MODELS, video_durations, video_uses_audio_input
+from app.config import FAL_FRAME_AUDIO_ROUTES, settings, VIDEO_MODELS, IMAGE_MODELS, video_durations, video_uses_audio_input
 from app.models import Scene, SceneAsset, GenerationJob, Project, Character, Song
 from app.services import openrouter, fal_client, heygen, pricing
+from app.services.image_models import check_image_references, image_extension
 from app.services.media_files import remove_storage_file, validate_media
 from app.services.versioning import make_active
 from app.services.scene_timing import active_video_timing_matches
 from app.services.end_frame import target_end_frame, extract_anchor
 from app.services.provider_io import log_provider, RemoteJobFailedError
-from app.services.video_capabilities import SEEDANCE_REFERENCE_LIMIT, validate_reference_count
+from app.services.video_capabilities import SEEDANCE_REFERENCE_LIMIT, WAN_REFERENCE_LIMIT, validate_reference_count, video_capability_routes
+from app.services.reference_inputs import explicit_references, unique_paths, reference_prompt
 
 
 def _sync_scene_pointer(scene: Scene, asset_type: str, file_path: str | None) -> None:
@@ -196,7 +198,9 @@ def _extract_last_frame(video_path: str, dest_path: str) -> bool:
         return False
 
 
-def _conform_audio_driven_video_duration(video_path: str, expected: float) -> None:
+def _conform_audio_driven_video_duration(
+    video_path: str, expected: float, *, max_overrun: float = 0.25,
+) -> None:
     """Remove provider frame-grid rounding without stretching a short render.
 
     Hold the final frame for small provider shortfalls (up to 350ms, limited
@@ -214,7 +218,7 @@ def _conform_audio_driven_video_duration(video_path: str, expected: float) -> No
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise RuntimeError("The provider video has no readable video duration.") from exc
     max_hold = max(0.12, min(0.35, expected * 0.03))
-    if probe.returncode != 0 or actual < expected - max_hold or actual > expected + 0.25:
+    if probe.returncode != 0 or actual < expected - max_hold or actual > expected + max_overrun:
         raise RuntimeError(
             f"The provider returned {actual:.3f}s of video for a {expected:g}s scene. "
             "The saved render was not activated because its duration differs from the scene plan."
@@ -356,6 +360,28 @@ def _check_cancelled(engine, scene_id: int) -> bool:
         return bool(sc and sc.cancel_requested)
 
 
+def _needs_scene_still(scene: Scene, model: dict, phase: str, force: bool, *, has_references: bool) -> bool:
+    """Keep the billable still decision identical in preflight and execution."""
+    if phase == "image":
+        return True
+    if scene.chain_from_prev:
+        return False
+    audio = video_uses_audio_input(model, scene.audio_sync_enabled)
+    if not audio and scene.video_reference_mode == "character" and model.get("supports_reference_images"):
+        return False
+    if force and phase == "all":
+        return True
+    if scene.reference_image_path and os.path.isfile(scene.reference_image_path):
+        return False
+    # Song + reference routes can compose directly from portraits or locations.
+    return not (audio and model.get("audio_input_mode") not in FAL_FRAME_AUDIO_ROUTES and has_references)
+
+
+def _uses_fal_frames(model: dict, *, audio: bool) -> bool:
+    """Some fal models expose distinct frame-only and song-driven endpoints."""
+    return not audio and bool(model.get("fal_kling_mode") or model.get("fal_frame_mode"))
+
+
 async def _run_pipeline(
     scene: Scene,
     db: Session,
@@ -401,62 +427,54 @@ async def _run_pipeline(
         )
     if model_cfg.get("available") is False:
         raise RuntimeError(model_cfg.get("unavailable_reason") or "This video model is unavailable.")
+    if model_cfg.get("standard_unavailable_reason") and not video_uses_audio_input(model_cfg, scene.audio_sync_enabled):
+        raise RuntimeError(model_cfg["standard_unavailable_reason"])
 
     # Decide which video route to take.
     target_end_frame(scene, model_cfg)
+    _validate_video_references(scene, db, model_cfg)
     use_audio_sync = video_uses_audio_input(model_cfg, scene.audio_sync_enabled)
-    if model_cfg.get("fal_kling_mode"):
-        _kling_request_settings(scene, db, model_cfg)
+    use_fal_frames = _uses_fal_frames(model_cfg, audio=use_audio_sync)
+    needs_still = _needs_scene_still(
+        scene, model_cfg, phase, force,
+        has_references=use_audio_sync and bool(_video_reference_paths(scene, db)),
+    )
+    if model_cfg.get("provider", "openrouter") == "openrouter" and not use_audio_sync:
+        _openrouter_output(scene, db, model_cfg)
+    if use_fal_frames:
+        _fal_frame_settings(scene, db, model_cfg)
         if not settings.fal_api_key:
             raise RuntimeError("FAL_API_KEY is missing. No image or video generation was submitted.")
     if model_cfg.get("provider") == "heygen" and not settings.heygen_api_key.strip():
         raise RuntimeError("HEYGEN_API_KEY is missing. No image or video generation was submitted.")
+    if model_cfg.get("provider") == "heygen":
+        _heygen_inputs(scene, db, allow_missing_still=needs_still)
     if use_audio_sync and model_cfg.get("provider") != "heygen" and not settings.fal_api_key:
         raise RuntimeError(
             "Audio-sync requires FAL_API_KEY in .env. Add the key or turn "
             "off audio-sync on this scene. No image or video generation was submitted."
         )
-    if use_audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
+    if use_audio_sync and model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
         _frame_audio_request_settings(scene, db, model_cfg)
     if use_audio_sync and model_cfg.get("audio_input_mode") == "wan_r2v":
         _wan_reference_request_settings(scene, db, model_cfg)
-        reference_paths, _, _ = _wan_reference_paths(scene, db, allow_missing_still=True)
+        reference_paths, _, _ = _wan_reference_paths(scene, db, allow_missing_still=needs_still)
         for path in reference_paths:
             await asyncio.to_thread(_validate_wan_reference_image, path)
     if use_audio_sync and model_cfg.get("fal_r2v_model_id") and model_cfg.get("audio_input_mode") != "wan_r2v":
-        _validate_seedance_reference_inputs(scene, db, model_cfg)
+        _validate_seedance_reference_inputs(scene, db, model_cfg, pending_still=needs_still)
 
-    # Gen the reference still in BOTH routes (unless one already exists, or
-    # we're chaining from the prev scene). In OpenRouter I2V it becomes the
-    # first_frame; in fal Seedance R2V it goes into image_urls as another
-    # reference image alongside the character portraits. R2V doesn't treat
-    # it specially — Seedance gets up to 9 reference images and the planned
-    # still is one of them, giving the model compositional/style anchoring
-    # on top of the character identity refs.
-    character_reference_only = (
-        not use_audio_sync
-        and getattr(scene, "video_reference_mode", "frame") == "character"
-        and bool(model_cfg.get("supports_reference_images"))
-    )
-    if (
-        not character_reference_only
-        and (
-            not scene.reference_image_path
-            or not os.path.isfile(scene.reference_image_path)
-            or (force and phase == "all")
-        )
-        and not scene.chain_from_prev
-    ):
+    if needs_still:
         await _generate_image(scene, db)
         if _check_cancelled(engine, scene.id):
             raise asyncio.CancelledError()
 
-    if model_cfg.get("fal_kling_mode"):
-        await _generate_video_fal_kling(scene, db, model_cfg, engine=engine)
+    if use_fal_frames:
+        await _generate_video_fal_frames(scene, db, model_cfg, engine=engine)
     elif model_cfg.get("provider") == "heygen":
         await _generate_video_heygen(scene, db, model_cfg, engine=engine)
     elif use_audio_sync:
-        if model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
+        if model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
             await _generate_video_fal_frame_audio(scene, db, model_cfg, engine=engine)
         elif model_cfg.get("audio_input_mode") == "wan_r2v":
             await _generate_video_fal_reference_audio(scene, db, model_cfg, engine=engine)
@@ -481,9 +499,6 @@ async def _generate_image(scene: Scene, db: Session) -> None:
             (image_cfg or {}).get("unavailable_reason")
             or f"Image model '{scene.image_model}' is unavailable. Choose an available model."
         )
-    scene.status = "generating_image"
-    db.add(scene); db.commit()
-
     prompt = scene.image_prompt or scene.description or "Cinematic music video scene"
     prompt = _append_style(prompt, db, scene.project_id)
 
@@ -495,12 +510,21 @@ async def _generate_image(scene: Scene, db: Session) -> None:
 
     # Scene content decides casting; appended visual-treatment text cannot
     # silently add portraits that are absent from the editor's input summary.
-    ref_paths = _find_character_references(scene, db)
+    references = explicit_references(scene, db, "image")
+    ref_paths = _generation_reference_paths(scene, db, "image", references=references)
+    await asyncio.to_thread(check_image_references, image_cfg, ref_paths)
+    char_count = len(_generation_reference_paths(scene, db, "image", references=references, characters_only=True))
+    prompt = reference_prompt(prompt, ref_paths, references)
 
-    cost, detail = pricing.image_cost(scene.image_model)
-    if ref_paths:
-        detail += f" + {len(ref_paths)} character ref(s)"
-    job = _create_job(db, scene, "image", "openrouter", cost, detail)
+    scene.status = "generating_image"
+    db.add(scene); db.commit()
+    cost, detail = pricing.image_cost(scene.image_model, len(ref_paths))
+    snapshot = {
+        "prompt": prompt, "reference_image_paths": ref_paths, "visual_references": references,
+        "route": f"openrouter-{image_cfg['route']}", "model_key": scene.image_model,
+        "model_id": image_cfg["model_id"], "aspect_ratio": aspect,
+    }
+    job = _create_job(db, scene, "image", "openrouter", cost, detail, request_snapshot=snapshot)
     dest: str | None = None
     temporary: str | None = None
     try:
@@ -516,6 +540,7 @@ async def _generate_image(scene: Scene, db: Session) -> None:
         job.cost_detail = detail
         job.external_id = image_result.generation_id
         job.request_json = json.dumps({
+            **snapshot,
             "generation_id": image_result.generation_id,
             "usage": image_result.usage,
         }, ensure_ascii=False)
@@ -524,7 +549,7 @@ async def _generate_image(scene: Scene, db: Session) -> None:
         dest = _storage(
             scene.project_id,
             "images",
-            f"scene_{scene.id}_{uuid.uuid4().hex}.jpg",
+            f"scene_{scene.id}_{uuid.uuid4().hex}.{image_extension(image_bytes)}",
         )
         temporary = f"{dest}.{uuid.uuid4().hex}.tmp"
         with open(temporary, "xb") as f:
@@ -538,7 +563,10 @@ async def _generate_image(scene: Scene, db: Session) -> None:
             model_used=scene.image_model, cost_usd=cost, cost_detail=detail,
             metadata={
                 "prompt": prompt,
-                "char_refs": len(ref_paths or []),
+                "char_refs": char_count,
+                "image_refs": len(ref_paths),
+                "visual_references": references,
+                "reference_image_paths": ref_paths,
                 "provider_cost_usd": image_result.cost_usd,
                 "generation_id": image_result.generation_id,
             },
@@ -549,10 +577,67 @@ async def _generate_image(scene: Scene, db: Session) -> None:
         remove_storage_file(temporary)
         if dest and job.result_path != dest:
             remove_storage_file(dest)
+        if isinstance(e, openrouter.ImageGenerationError):
+            job.external_id = e.generation_id
+            if e.cost_usd is not None:
+                job.cost_usd = e.cost_usd
+                job.cost_detail = f"{detail} · actual OpenRouter usage (failed output)"
+            job.request_json = json.dumps({**snapshot, "usage": e.usage}, ensure_ascii=False)
         job.status = "failed"; job.error = str(e); raise
     finally:
         job.completed_at = datetime.utcnow()
         db.add(job); db.commit()
+
+
+def _generation_reference_paths(scene: Scene, db: Session, usage: str, *, references=None, characters_only=False) -> list[str]:
+    references = explicit_references(scene, db, usage) if references is None else references
+    # An explicit view can deliberately show a newer appearance from a video.
+    # Do not send the old cast portrait as a competing identity for that name.
+    names = {" ".join(ref["label"].split()).casefold() for ref in references if ref["role"] == "character"}
+    replaced = {
+        character.reference_image_path for character in db.exec(
+            select(Character).where(Character.project_id == scene.project_id)
+        ).all() if " ".join(character.name.split()).casefold() in names
+    }
+    return unique_paths([path for path in _find_character_references(scene, db) if path not in replaced] + [
+        ref["file_path"] for ref in references if not characters_only or ref["role"] == "character"
+    ])
+
+
+def _video_reference_paths(scene: Scene, db: Session) -> list[str]:
+    return _generation_reference_paths(scene, db, "video")
+
+
+def _validate_video_references(scene: Scene, db: Session, config: dict) -> list[dict]:
+    """Reject unsupported attachments before any image or video is billed."""
+    from app.services.prompt_references import validate_video_prompt_tags
+    validate_video_prompt_tags(scene.video_prompt or scene.description or "", config)
+    references = explicit_references(scene, db, "video")
+    if (scene.video_reference_mode == "character" and config.get("max_reference_images")
+            and not video_uses_audio_input(config, scene.audio_sync_enabled)):
+        count = len(_generation_reference_paths(scene, db, "video", references=references))
+        if count > config["max_reference_images"]:
+            raise RuntimeError(
+                f"{config['name']} accepts at most {config['max_reference_images']} image references. "
+                f"{count} are selected. Remove a reference or set it to Image only."
+            )
+    if not references:
+        return references
+    if config.get("fal_kling_mode"):
+        from app.services.kling_elements import resolve_elements, resolve_reference_images, validate_reference_inputs
+        elements = resolve_elements(scene, db, config=config)
+        if config.get("fal_kling_mode") == "o3":
+            validate_reference_inputs(elements, resolve_reference_images(scene, db, config))
+        return references
+    audio = video_uses_audio_input(config, scene.audio_sync_enabled)
+    mode = "audio" if audio else scene.video_reference_mode or "frame"
+    route = next((item for item in video_capability_routes(config) if item["mode"] == mode), None)
+    if not route or not route["imageReferences"]:
+        raise RuntimeError(
+            f"{config.get('name', scene.video_model)} cannot use attached image references in this mode. "
+            "Set these attachments to Image only to compose the first frame, or choose a video reference mode that supports them."
+        )
+    return references
 
 
 def _find_character_references(scene: Scene, db: Session) -> list[str]:
@@ -654,6 +739,9 @@ async def _resume_openrouter_video_job(
                 "aspect": snapshot.get("aspect_ratio"),
                 "provider": "openrouter",
                 "char_refs": snapshot.get("char_refs", 0),
+                "image_refs": snapshot.get("image_refs"),
+                "visual_references": snapshot.get("visual_references", []),
+                "reference_image_paths": snapshot.get("reference_image_paths", []),
                 "reference_mode": snapshot.get("reference_mode", "frame"),
                 "chained_from": snapshot.get("chained_from"),
                 "resumed": True,
@@ -733,14 +821,12 @@ async def _resume_fal_video_job(
             f"scene_{scene.id}_{uuid.uuid4().hex}.mp4",
         )
         video_url = await _retrieve_video_result(db, job, dest, fetch_url, fal_client.download_file)
-        if snapshot.get("route") == "kling-elements":
+        if snapshot.get("route") in ("kling-elements", "fal-frames"):
             actual = await asyncio.to_thread(_probe_duration, dest)
             if actual is None or abs(actual - snapshot["duration"]) > 0.05:
-                raise RuntimeError(f"Kling returned {actual}s for a {snapshot['duration']}s scene. The active video was preserved. Resume retrieves the same provider job without a new render charge.")
-        if snapshot.get("route") in ("wan-i2v-audio", "ltx-a2v", "wan-r2v-audio"):
-            await asyncio.to_thread(
-                _conform_audio_driven_video_duration, dest, snapshot["duration"],
-            )
+                raise RuntimeError(f"{snapshot.get('model_key', 'fal')} returned {actual}s for a {snapshot['duration']}s scene. The active video was preserved. Resume retrieves the same provider job without a new render charge.")
+        if snapshot.get("route") in (*FAL_FRAME_AUDIO_ROUTES.values(), "wan-r2v-audio"):
+            await _conform_fal_audio_duration(dest, snapshot["duration"], snapshot["route"])
         await _prepare_generated_video(scene, dest)
         rendered_duration = await asyncio.to_thread(_probe_duration, dest)
         audio_duration = snapshot.get("audio_duration")
@@ -763,12 +849,15 @@ async def _resume_fal_video_job(
                 "aspect": snapshot.get("aspect_ratio"),
                 "provider": "fal",
                 "route": route,
-                "audio_synced": route != "kling-elements",
-                "audio_reference_used": route != "kling-elements",
+                "audio_synced": route not in ("kling-elements", "fal-frames"),
+                "audio_reference_used": route not in ("kling-elements", "fal-frames"),
                 "reference_mode": (
-                    "frame" if route in ("wan-i2v-audio", "ltx-a2v", "kling-elements") else "references"
+                    "frame" if route in (*FAL_FRAME_AUDIO_ROUTES.values(), "kling-elements", "fal-frames") else "references"
                 ),
+                "frame_anchoring": snapshot.get("frame_anchoring"),
                 "image_refs": snapshot.get("image_refs"),
+                "visual_references": snapshot.get("visual_references", []),
+                "reference_image_paths": snapshot.get("reference_image_paths", []),
                 "char_refs": snapshot.get("char_refs"),
                 "frame_ref_included": snapshot.get("frame_ref_included"),
                 "chained_from": snapshot.get("chained_from"),
@@ -806,7 +895,7 @@ async def _resume_fal_video_job(
         db.commit()
 
 def _kling_request_settings(scene, db, config):
-    from app.services.kling_elements import resolve_elements, element_prompt
+    from app.services.kling_elements import resolve_elements, element_prompt, resolve_reference_images, validate_reference_inputs
     if scene.audio_sync_enabled:
         raise RuntimeError("Kling on fal does not accept uploaded audio references. Turn Audio reference off.")
     if scene.video_reference_mode != "frame":
@@ -818,16 +907,46 @@ def _kling_request_settings(scene, db, config):
     aspect = project.aspect_ratio if project else "16:9"
     if scene.resolution not in config["resolutions"] or aspect not in config["aspects"]:
         raise RuntimeError(f"{config['name']} requires {', '.join(config['resolutions'])} and a supported project format.")
-    elements = resolve_elements(scene, db)
-    prompt = element_prompt(_append_style(scene.video_prompt or scene.description or "Cinematic shot", db, scene.project_id), elements)
+    elements = resolve_elements(scene, db, config=config)
+    images = resolve_reference_images(scene, db, config)
+    if config.get("fal_kling_mode") == "o3":
+        validate_reference_inputs(elements, images)
+    for image in images:
+        try:
+            media = validate_media(image["file_path"], "image")
+        except ValueError as exc:
+            raise RuntimeError(f"Reference '{image['label']}' is unreadable. Attach another image.") from exc
+        stream = next((stream for stream in media.get("streams", []) if stream.get("codec_type") == "video"), {})
+        width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+        if min(width, height) < 300 or not 0.4 <= width / max(height, 1) <= 2.5 or os.path.getsize(image["file_path"]) > 50 * 1024 * 1024:
+            raise RuntimeError(f"Reference '{image['label']}' needs at least 300px on each side, an aspect ratio from 0.4 to 2.5, and a file under 50MB. Use a larger crop or another image.")
+    prompt = element_prompt(_append_style(scene.video_prompt or scene.description or "Cinematic shot", db, scene.project_id), elements, images)
     target_end_frame(scene, config)
     return duration, aspect, prompt, elements
 
 
-async def _generate_video_fal_kling(scene, db, config, engine=None):
+def _fal_frame_settings(scene, db, config):
+    if config.get("fal_kling_mode"):
+        return _kling_request_settings(scene, db, config)
+    from app.services.fal_frames import frame_payload
+    if scene.audio_sync_enabled or scene.video_reference_mode != "frame":
+        raise RuntimeError(f"{config['name']} requires First frame mode with song input off.")
+    duration = _exact_video_duration(scene, config)
+    project = db.get(Project, scene.project_id)
+    aspect = project.aspect_ratio if project else "16:9"
+    prompt = _append_style(scene.video_prompt or scene.description or "Cinematic shot", db, scene.project_id)
+    # Validate the final prompt and all options before even a preparatory still is billed.
+    frame_payload(config, prompt, duration, scene.resolution, aspect, "pending", target_end_frame(scene, config))
+    return duration, aspect, prompt, []
+
+
+async def _generate_video_fal_frames(scene, db, config, engine=None):
     """Submit once, save the exact payload, then use the shared fal recovery path."""
-    from app.services.kling_elements import build_payload
-    duration, aspect, prompt, elements = _kling_request_settings(scene, db, config)
+    from app.services.kling_elements import build_payload, resolve_reference_images
+    from app.services.fal_frames import frame_payload, validate_frame
+    duration, aspect, prompt, elements = _fal_frame_settings(scene, db, config)
+    with_elements = bool(config.get("fal_kling_mode"))
+    images = resolve_reference_images(scene, db, config) if with_elements else []
     first = scene.reference_image_path
     previous = None
     if scene.chain_from_prev:
@@ -836,20 +955,30 @@ async def _generate_video_fal_kling(scene, db, config, engine=None):
             raise RuntimeError("Generate the previous scene for its current song timing before chaining.")
         first = previous.extracted_last_frame_path
     if not first or not os.path.isfile(first):
-        raise RuntimeError("Kling needs a scene still or the previous rendered final frame.")
+        raise RuntimeError(f"{config['name']} needs a scene still or the previous rendered final frame.")
     end = target_end_frame(scene, config)
-    paths = list(dict.fromkeys([first] + ([end] if end else []) + [p for e in elements for p in e["paths"]]))
+    paths = list(dict.fromkeys([first] + ([end] if end else []) + [p for e in elements for p in e["paths"]] + [image["file_path"] for image in images]))
     # Decode all selected files locally before uploading or submitting paid work.
     for path in paths:
-        await asyncio.to_thread(validate_media, path, "image")
+        if with_elements:
+            await asyncio.to_thread(validate_media, path, "image")
+        else:
+            await asyncio.to_thread(validate_frame, path, config)
     urls = dict(zip(paths, await asyncio.gather(*(fal_client.upload_file(p) for p in paths))))
     inputs = [{"frontal_image_url": urls[e["paths"][0]], "reference_image_urls": [urls[p] for p in e["paths"][1:]]} for e in elements]
-    payload = build_payload(config, prompt, duration, urls[first], urls[end] if end else None, inputs)
+    if with_elements:
+        payload = build_payload(config, prompt, duration, urls[first], urls[end] if end else None, inputs, [urls[image["file_path"]] for image in images])
+    else:
+        payload = frame_payload(config, prompt, duration, scene.resolution, aspect, urls[first], urls[end] if end else None)
     cost, detail = pricing.video_cost(scene.video_model, duration, scene.resolution)
-    snapshot = {"route": "kling-elements", "model_key": scene.video_model, "model_id": config["model_id"],
+    snapshot = {"route": "kling-elements" if with_elements else "fal-frames", "model_key": scene.video_model, "model_id": config["model_id"],
                 "duration": duration, "resolution": scene.resolution, "aspect_ratio": aspect,
-                "reference_mode": "frame", "char_refs": len(elements), "payload": payload,
+                "reference_mode": "frame", "char_refs": len(elements) + sum(image["role"] == "character" for image in images), "payload": payload,
                 "elements": [{k: v for k, v in e.items() if k != "paths"} for e in elements],
+                "visual_references": explicit_references(scene, db, "video"),
+                "reference_image_paths": [p for element in elements for p in element["paths"]] + [image["file_path"] for image in images],
+                "image_refs": sum(len(element["paths"]) for element in elements) + len(images),
+                "individual_reference_ids": [image["id"] for image in images],
                 "target_end_frame_path": end, "first_frame_path": first,
                 "chained_from": previous.id if previous else None,
                 "audio_start": scene.audio_start, "audio_end": scene.audio_end}
@@ -879,11 +1008,29 @@ async def _generate_video_fal_kling(scene, db, config, engine=None):
             snapshot["submission_uncertain"] = True
             job.request_json = json.dumps(snapshot, ensure_ascii=False)
             job.status = "running"
-            job.error = "Kling submission was not confirmed. Check fal queue history and recover its request URLs before submitting again. " + str(exc)
+            job.error = f"{config['name']} submission was not confirmed. Check fal queue history and recover its request URLs before submitting again. " + str(exc)
         job.completed_at = datetime.utcnow() if job.status == "failed" else None
         db.add(job); db.commit()
         raise
     await _resume_fal_video_job(scene, db, job, engine, resumed=False)
+
+
+def _openrouter_output(scene: Scene, db: Session, model_cfg: dict) -> tuple[int, str, str]:
+    """Validate the actual output settings before even a preparatory still is billed."""
+    duration = _exact_video_duration(scene, model_cfg)
+    if scene.video_reference_mode == "character" and not model_cfg.get("supports_reference_images"):
+        raise RuntimeError(
+            f"{model_cfg['name']} does not support separate character references. "
+            "Switch to First frame or choose a model with a character mode."
+        )
+    supported_res = model_cfg.get("resolutions") or ["720p"]
+    if scene.resolution not in supported_res:
+        raise RuntimeError(f"{model_cfg['name']} does not support {scene.resolution}. Choose {', '.join(supported_res)}.")
+    project = db.get(Project, scene.project_id)
+    aspect = project.aspect_ratio if project else "16:9"
+    if aspect not in (model_cfg.get("aspects") or [aspect]):
+        raise RuntimeError(f"{model_cfg['name']} does not support project aspect {aspect}. Choose a compatible model.")
+    return duration, scene.resolution, aspect
 
 
 async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict, engine=None) -> None:
@@ -896,19 +1043,11 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
     if resumable:
         await _resume_openrouter_video_job(scene, db, resumable, engine)
         return
+    references = _validate_video_references(scene, db, model_cfg)
 
-    duration = _exact_video_duration(scene, model_cfg)
-
-    # Validate resolution against the model; fall back to its first option.
-    supported_res = model_cfg.get("resolutions") or ["720p"]
-    resolution = scene.resolution if scene.resolution in supported_res else supported_res[0]
-
+    duration, resolution, aspect_ratio = _openrouter_output(scene, db, model_cfg)
     prompt = scene.video_prompt or scene.description or "Cinematic music video scene"
     prompt = _append_style(prompt, db, scene.project_id)
-    project = db.get(Project, scene.project_id)
-    aspect_ratio = project.aspect_ratio if project else "16:9"
-    if aspect_ratio not in (model_cfg.get("aspects") or [aspect_ratio]):
-        aspect_ratio = (model_cfg.get("aspects") or ["16:9"])[0]
 
     # Frame conditioning and character-reference conditioning are distinct
     # OpenRouter modes. Sending both does not blend them: frame_images takes
@@ -919,24 +1058,19 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
         requested_reference_mode == "character"
         and bool(model_cfg.get("supports_reference_images"))
     )
-    if requested_reference_mode == "character" and not model_cfg.get("supports_reference_images"):
-        raise RuntimeError(
-            f"{model_cfg.get('name', scene.video_model)} does not support "
-            "separate character-reference mode. Switch this scene to Frame "
-            "mode or choose Seedance/Wan. No generation was submitted."
-        )
     if use_character_references and scene.chain_from_prev:
         raise RuntimeError(
             "Character-reference mode cannot be combined with scene chaining. "
             "Switch this scene to Frame mode or turn chaining off."
         )
 
-    char_refs = _find_character_references(scene, db) if use_character_references else []
+    char_refs = _video_reference_paths(scene, db) if use_character_references else []
+    char_count = len(_generation_reference_paths(scene, db, "video", references=references, characters_only=True)) if use_character_references else 0
+    prompt = reference_prompt(prompt, char_refs, references)
     if use_character_references and not char_refs:
         raise RuntimeError(
-            "Character-reference mode needs at least one named cast character "
-            "with a portrait. Mention the character by name in this scene's "
-            "prompt and generate/upload their portrait first. No generation was submitted."
+            "Reference mode needs at least one attached image or named cast character "
+            "with a portrait. Add an image reference or a character portrait before generating."
         )
 
     # Frame mode defaults to this scene's planned still. A chained scene uses
@@ -974,17 +1108,18 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
             first_frame_path = _storage(scene.project_id, "extracted", f"scene_{scene.id}_start_{uuid.uuid4().hex}.png")
             await asyncio.to_thread(extract_anchor, prev_scene.video_path, first_frame_path, last=True)
 
-    if end_frame_path and (not first_frame_path or not os.path.isfile(first_frame_path)):
-        raise RuntimeError("An end-frame target also requires a first-frame image.")
+    if not use_character_references and (not first_frame_path or not os.path.isfile(first_frame_path)):
+        raise RuntimeError("Frame mode requires a first-frame image. Generate a still or choose another frame.")
 
     # Audio is never sent to this OpenRouter route — the song's audio is muxed
     # in verbatim at assembly time, so model-generated audio would just be
     # overwritten. Pricing reflects video-only (no audio surcharge).
     cost, detail = pricing.video_cost(
         scene.video_model, duration, resolution, with_audio=False,
+        input_images=len(char_refs) if use_character_references else 1 + int(bool(end_frame_path)),
     )
     if char_refs:
-        detail += f" + {len(char_refs)} char ref(s)"
+        detail += f" + {len(char_refs)} image ref(s)"
         detail += " + character-reference mode"
     elif first_frame_path:
         detail += " + frame mode"
@@ -1000,7 +1135,11 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
         "resolution": resolution,
         "aspect_ratio": aspect_ratio,
         "reference_mode": "character" if use_character_references else "frame",
-        "char_refs": len(char_refs or []),
+        "char_refs": char_count,
+        "image_refs": len(char_refs),
+        "visual_references": references,
+        "reference_image_paths": char_refs,
+        "prompt": prompt,
         "chained_from": prev_scene.id if scene.chain_from_prev else None,
     }
     if end_frame_path:
@@ -1066,7 +1205,10 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
                 "resolution": request_snapshot.get("resolution", resolution),
                 "aspect": request_snapshot.get("aspect_ratio", aspect_ratio),
                 "provider": "openrouter",
-                "char_refs": request_snapshot.get("char_refs", len(char_refs or [])),
+                "char_refs": request_snapshot.get("char_refs", char_count),
+                "image_refs": request_snapshot.get("image_refs", len(char_refs)),
+                "visual_references": request_snapshot.get("visual_references", []),
+                "reference_image_paths": request_snapshot.get("reference_image_paths", []),
                 "reference_mode": request_snapshot.get("reference_mode", "frame"),
                 "chained_from": request_snapshot.get("chained_from"),
                 "target_end_frame_source_scene_id": request_snapshot.get("target_end_frame_source_scene_id"),
@@ -1106,10 +1248,18 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
 
 
 # ---------------------------------------------------------------------------
-# fal first-frame video with driving audio (Wan 2.7 / LTX 2.5 Fast)
+# fal video with opening/closing stills and song input
 # ---------------------------------------------------------------------------
 
+async def _conform_fal_audio_duration(destination: str, duration: int, route: str) -> None:
+    # H3 aligns its output to an internal frame grid and can overrun by ~0.7s.
+    # Trim only the tail, keeping the performance on the original song clock.
+    options = {"max_overrun": 0.75} if route in ("h3-max-audio", "h3-max-turbo-audio") else {}
+    await asyncio.to_thread(_conform_audio_driven_video_duration, destination, duration, **options)
+
+
 def _frame_audio_request_settings(scene: Scene, db: Session, model_cfg: dict) -> tuple:
+    _validate_video_references(scene, db, model_cfg)
     duration = _exact_video_duration(scene, model_cfg)
     supported_res = model_cfg.get("audio_resolutions") or model_cfg.get("resolutions") or []
     if scene.resolution not in supported_res:
@@ -1119,34 +1269,51 @@ def _frame_audio_request_settings(scene: Scene, db: Session, model_cfg: dict) ->
         )
     project = db.get(Project, scene.project_id)
     aspect = project.aspect_ratio if project else "16:9"
-    if aspect not in model_cfg.get("aspects", []):
+    supported_aspects = model_cfg.get("audio_aspects") or model_cfg.get("aspects", [])
+    if aspect not in supported_aspects:
         raise RuntimeError(
             f"{model_cfg['name']} song sync does not support project aspect {aspect}. "
-            f"Supported aspects: {', '.join(model_cfg.get('aspects', []))}."
+            f"Supported aspects: {', '.join(supported_aspects)}."
         )
     prompt = _append_style(
         scene.video_prompt or scene.description or "Cinematic music video shot",
         db, scene.project_id,
     )
-    if model_cfg.get("audio_input_mode") == "wan_i2v" and len(prompt) > 5000:
-        raise RuntimeError("Wan 2.7 song sync accepts at most 5,000 prompt characters, including the project style.")
+    _validate_frame_audio_prompt(prompt, model_cfg, duration)
     return duration, scene.resolution, aspect, prompt
+
+
+def _validate_frame_audio_prompt(prompt: str, model_cfg: dict, duration: int) -> None:
+    mode = model_cfg.get("audio_input_mode")
+    if mode in ("h3_max", "h3_turbo") and len(prompt) > 50000:
+        raise RuntimeError("H3 Max accepts at most 50,000 prompt characters including the visual style.")
+    if mode == "wan_i2v" and len(prompt) > 5000:
+        raise RuntimeError("Wan 2.7 song sync accepts at most 5,000 prompt characters, including the project style.")
+    if mode == "h3_director":
+        from app.services import fal_director
+        if not fal_director.transport_available():
+            raise RuntimeError("H3 Max Director needs the app's WebRTC dependency. Install the backend requirements and restart.")
+        if len(prompt) > 50000:
+            raise RuntimeError("H3 Max Director accepts up to 50,000 prompt characters.")
+        fal_director.split_timeline(prompt, duration)
+
+
+def _validate_fal_audio_start_frame(path: str, config: dict) -> None:
+    limit_mb = config.get("frame_max_mb", 20 if config.get("audio_input_mode") == "wan_i2v" else None)
+    if limit_mb and os.path.getsize(path) > limit_mb * 1024 * 1024:
+        raise RuntimeError(f"{config['name']}'s first frame must be at most {limit_mb} MB. Use a smaller scene image.")
 
 
 async def _generate_video_fal_frame_audio(
     scene: Scene, db: Session, model_cfg: dict, engine=None,
 ) -> None:
-    """Render Wan or LTX through fal with the scene song slice as audio_url.
-
-    Unlike Seedance R2V, these audio endpoints accept an image_url
-    first frame. Separate character portraits are not accepted by this I2V
-    endpoint; identity comes from the planned still or chained final frame.
-    """
+    """Render a scene with its song excerpt and selected opening/closing stills."""
     if not settings.fal_api_key:
         raise RuntimeError("Audio-sync requires FAL_API_KEY in .env.")
 
-    is_ltx = model_cfg.get("audio_input_mode") == "ltx_a2v"
-    route = "ltx-a2v" if is_ltx else "wan-i2v-audio"
+    mode = model_cfg["audio_input_mode"]
+    route = FAL_FRAME_AUDIO_ROUTES[mode]
+    director = mode == "h3_director"
     model_name = model_cfg.get("name", scene.video_model)
 
     scene.status = "generating_video"
@@ -1160,10 +1327,14 @@ async def _generate_video_fal_frame_audio(
         return
 
     duration, resolution, aspect, prompt = _frame_audio_request_settings(scene, db, model_cfg)
+    end_frame_path = target_end_frame(scene, model_cfg)
     cost, detail = pricing.video_cost_fal_frame_audio(
         scene.video_model, duration, resolution,
     )
-    detail += " + exact first frame"
+    anchoring = model_cfg.get("frame_anchoring", "exact")
+    detail += f" + {anchoring} first frame"
+    if end_frame_path:
+        detail += " + last-frame target"
     if scene.chain_from_prev:
         detail += " + chained"
 
@@ -1176,8 +1347,8 @@ async def _generate_video_fal_frame_audio(
         "aspect_ratio": aspect,
         "chained_from": None,
         "audio_duration": None,
+        "frame_anchoring": anchoring,
     }
-    submission: dict | None = None
     first_frame_path = scene.reference_image_path
     previous_scene_id: int | None = None
     if scene.chain_from_prev:
@@ -1203,23 +1374,28 @@ async def _generate_video_fal_frame_audio(
         previous_scene_id = prev_scene.id
     if not first_frame_path or not os.path.exists(first_frame_path):
         raise RuntimeError(
-            f"{model_name} audio mode needs an exact first frame. Generate this "
+            f"{model_name} audio mode needs an opening still. Generate this "
             "scene's still first, or chain it from a rendered previous scene."
         )
-    if not is_ltx and os.path.getsize(first_frame_path) > 20 * 1024 * 1024:
-        raise RuntimeError("Wan 2.7's first frame must be at most 20 MB. Use a smaller scene image.")
+    _validate_fal_audio_start_frame(first_frame_path, model_cfg)
 
     # PCM avoids MP3 encoder padding changing the length LTX uses to render.
     # Pad beyond the song end so even the final planned scene stays full length.
     audio_path = await _extract_audio_segment(scene, db, max_duration=duration, lossless=True)
     audio_actual_dur = await asyncio.to_thread(_probe_duration, audio_path)
-    audio_url, image_url = await asyncio.gather(
+    uploads = [
         fal_client.upload_file(audio_path),
         fal_client.upload_file(first_frame_path),
-    )
+    ]
+    if end_frame_path:
+        uploads.append(fal_client.upload_file(end_frame_path))
+    audio_url, image_url, *end_urls = await asyncio.gather(*uploads)
     snapshot.update({
         "chained_from": previous_scene_id,
         "audio_duration": audio_actual_dur,
+        "first_frame_path": first_frame_path,
+        "target_end_frame_path": end_frame_path,
+        "target_end_frame_source_scene_id": scene.target_end_frame_source_scene_id,
     })
     job = _create_job(
         db,
@@ -1233,20 +1409,53 @@ async def _generate_video_fal_frame_audio(
 
     dest: str | None = None
     try:
-        if submission is None:
-            if engine and _check_cancelled(engine, scene.id):
-                raise asyncio.CancelledError()
-            common = {
-                "fal_model_id": snapshot["model_id"], "prompt": prompt,
-                "image_url": image_url, "audio_url": audio_url,
-            }
-            if is_ltx:
+        is_cancelled = (lambda: _check_cancelled(engine, scene.id)) if engine else None
+        if is_cancelled and is_cancelled():
+            raise asyncio.CancelledError()
+        common = {
+            "fal_model_id": snapshot["model_id"], "prompt": prompt,
+            "image_url": image_url, "audio_url": audio_url,
+        }
+        end_url = end_urls[0] if end_urls else None
+        if director:
+            from app.services import fal_director
+
+            def save_session(session_id: str) -> None:
+                job.external_id = session_id
+                db.add(job)
+                db.commit()
+
+            dest = _storage(scene.project_id, "videos", f"scene_{scene.id}_{uuid.uuid4().hex}.mp4")
+            job.status = "running"
+            db.add(job)
+            db.commit()
+            await fal_director.render_clip(
+                prompt=prompt, duration=duration, resolution=resolution, aspect_ratio=aspect,
+                image_url=image_url, end_image_url=end_url, audio_url=audio_url,
+                output_path=dest, is_cancelled=is_cancelled, on_session=save_session,
+            )
+        else:
+            if mode == "ltx_a2v":
                 submission = await fal_client.submit_ltx_audio_video(
                     **common, aspect_ratio=aspect,
+                )
+            elif mode == "h3_lip_sync":
+                submission = await fal_client.submit_h3_lip_sync(
+                    snapshot["model_id"], image_url, audio_url, resolution,
+                )
+            elif mode in ("h3_max", "h3_turbo"):
+                submission = await fal_client.submit_h3_max_video(
+                    **common, duration=duration, resolution=resolution, end_image_url=end_url,
+                )
+            elif mode in ("seedance_25_frames", "seedance_26_frames", "seedance_25_flash_frames"):
+                submission = await fal_client.submit_seedance_25_audio_video(
+                    **common, duration=duration, resolution=resolution,
+                    aspect_ratio=aspect, end_image_url=end_url,
                 )
             else:
                 submission = await fal_client.submit_wan_audio_video(
                     **common, duration=duration, resolution=resolution,
+                    **({"end_image_url": end_url} if end_url else {}),
                 )
             request_id = submission.get("request_id")
             if not request_id:
@@ -1258,32 +1467,18 @@ async def _generate_video_fal_frame_audio(
             job.status = "running"
             db.add(scene); db.add(job); db.commit()
 
-        is_cancelled = (
-            (lambda: _check_cancelled(engine, scene.id)) if engine else None
-        )
-        result = await fal_client.poll(
-            submission,
-            timeout=900,
-            interval=8,
-            is_cancelled=is_cancelled,
-        )
-        video_url = fal_client.extract_video_url(result)
-        if not video_url:
-            raise RuntimeError(
-                f"fal {model_name} returned no video URL. "
-                f"Full body: {str(result)[:600]}"
+            result = await fal_client.poll(submission, timeout=900, interval=8, is_cancelled=is_cancelled)
+            video_url = fal_client.extract_video_url(result)
+            if not video_url:
+                raise RuntimeError(f"fal {model_name} returned no video URL. Full body: {str(result)[:600]}")
+            job.result_url = video_url
+            db.add(job)
+            db.commit()
+            dest = _storage(
+                scene.project_id, "videos", f"scene_{scene.id}_{uuid.uuid4().hex}.mp4",
             )
-        job.result_url = video_url
-        db.add(job)
-        db.commit()
-
-        dest = _storage(
-            scene.project_id,
-            "videos",
-            f"scene_{scene.id}_{uuid.uuid4().hex}.mp4",
-        )
-        await fal_client.download_file(video_url, dest)
-        await asyncio.to_thread(_conform_audio_driven_video_duration, dest, duration)
+            await fal_client.download_file(video_url, dest)
+        await _conform_fal_audio_duration(dest, duration, route)
         await _prepare_generated_video(scene, dest)
         rendered_dur = await asyncio.to_thread(_probe_duration, dest)
         audio_actual_dur = snapshot.get("audio_duration")
@@ -1303,15 +1498,23 @@ async def _generate_video_fal_frame_audio(
                 "aspect": aspect,
                 "audio_synced": True,
                 "reference_mode": "frame",
+                "frame_anchoring": anchoring,
+                "target_end_frame_used": bool(end_frame_path),
+                "target_end_frame_path": end_frame_path,
+                "target_end_frame_source_scene_id": scene.target_end_frame_source_scene_id,
                 "chained_from": snapshot.get("chained_from"),
             },
         )
         job.status = "completed"
-        job.result_url = video_url
         job.result_path = dest
         job.error = None
     except asyncio.CancelledError as exc:
-        _record_fal_cancellation(job, exc)
+        if director:
+            remove_storage_file(dest)
+            job.status = "cancelled"
+            job.error = "Director recording stopped."
+        else:
+            _record_fal_cancellation(job, exc)
         raise
     except fal_client.RemoteJobPendingError as e:
         job.status = "running"
@@ -1320,7 +1523,11 @@ async def _generate_video_fal_frame_audio(
     except Exception as e:
         if dest and job.result_path != dest:
             remove_storage_file(dest)
-        _record_video_failure(job, e)
+        if director:
+            job.status = "failed"
+            job.error = str(e)
+        else:
+            _record_video_failure(job, e)
         raise
     finally:
         job.completed_at = (
@@ -1336,12 +1543,13 @@ async def _generate_video_fal_frame_audio(
 # ---------------------------------------------------------------------------
 
 def _wan_reference_request_settings(scene: Scene, db: Session, model_cfg: dict) -> tuple:
-    """Validate Wan 3's audio route before any upload or paid still request."""
+    """Validate the selected Wan family before any upload or paid still."""
     raw_duration = scene.audio_end - scene.audio_start
-    if not 2 <= raw_duration <= 15 or abs(raw_duration - round(raw_duration)) > 0.001:
+    durations = video_durations(model_cfg, True)
+    if round(raw_duration) not in durations or abs(raw_duration - round(raw_duration)) > 0.001:
         raise RuntimeError(
-            "Wan 3.0 song reference requires a whole-second scene length from 2 to 15 seconds. "
-            "Longer scenes can use the standard OpenRouter route without song reference."
+            f"{model_cfg['name']} song reference requires a whole-second scene length from "
+            f"{durations[0]} to {durations[-1]} seconds."
         )
     duration, resolution, aspect, prompt = _frame_audio_request_settings(scene, db, model_cfg)
     prompt += "\n\nUse Audio 1 as the song reference for the visible performance and movement."
@@ -1356,11 +1564,12 @@ def _wan_reference_request_settings(scene: Scene, db: Session, model_cfg: dict) 
             roles.append("appearance reference for " + ", ".join(names))
         if roles:
             prompt += f"\nImage {index}: {'; '.join(roles)}."
+    prompt = reference_prompt(prompt, paths, explicit_references(scene, db, "video"))
     if len(prompt) > 20000:
-        raise RuntimeError("Wan 3.0 accepts at most 20,000 prompt characters, including project style and audio guidance.")
+        raise RuntimeError(f"{model_cfg['name']} accepts at most 20,000 prompt characters, including project style and audio guidance.")
     song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
     if not song or not song.file_path or not os.path.isfile(song.file_path):
-        raise RuntimeError("The project song file is missing; Wan 3.0 reference audio cannot be sliced.")
+        raise RuntimeError("The project song file is missing. Reference audio cannot be sliced.")
     return duration, resolution, aspect, prompt
 
 
@@ -1368,6 +1577,9 @@ def _wan_reference_paths(
     scene: Scene, db: Session, *, allow_missing_still: bool = False,
 ) -> tuple[list[str], int, int | None]:
     """Resolve the entire selected reference set; never silently drop a ref."""
+    config = VIDEO_MODELS[scene.video_model]
+    model_name = config["name"]
+    maximum = config.get("max_reference_images", WAN_REFERENCE_LIMIT)
     frame = scene.reference_image_path
     previous_id = None
     if scene.chain_from_prev:
@@ -1380,28 +1592,34 @@ def _wan_reference_paths(
                 "Regenerate it for its current timing before using its final frame."
             )
         if not previous or not previous.extracted_last_frame_path or not os.path.isfile(previous.extracted_last_frame_path):
-            raise RuntimeError("Wan 3.0 song reference needs the previous scene's rendered last frame when chaining is enabled.")
+            raise RuntimeError(f"{model_name} song reference needs the previous scene's rendered last frame when chaining is enabled.")
         frame, previous_id = previous.extracted_last_frame_path, previous.id
     has_frame = bool(frame and os.path.isfile(frame))
-    portraits = _find_character_references(scene, db)
-    paths = list(dict.fromkeys(([frame] if has_frame else []) + portraits))
+    portraits = _video_reference_paths(scene, db)
+    paths = unique_paths(([frame] if has_frame else []) + portraits)
     # The pipeline creates a scene still before video generation when missing.
     pending_still = allow_missing_still and not has_frame and not scene.chain_from_prev
-    if len(paths) + int(pending_still) > 10:
-        raise RuntimeError("Wan 3.0 accepts at most 10 reference images including the scene still. Reduce the named cast references.")
+    if len(paths) + int(pending_still) > maximum:
+        raise RuntimeError(f"{model_name} accepts at most {maximum} reference images including the scene still, named portraits and attached images. Remove some references or set them to Image only.")
     if not paths and not pending_still:
-        raise RuntimeError("Wan 3.0 song reference needs a scene still or a named cast character with a portrait.")
+        raise RuntimeError(f"{model_name} song reference needs a scene still or a named cast character with a portrait.")
     for path in paths:
         if os.path.splitext(path)[1].lower() not in (".jpg", ".jpeg", ".png", ".bmp", ".webp"):
-            raise RuntimeError("Wan 3.0 reference images must be JPG, PNG, BMP or WEBP.")
+            raise RuntimeError(f"{model_name} reference images must be JPG, PNG, BMP or WEBP.")
         if os.path.getsize(path) > 20 * 1024 * 1024:
-            raise RuntimeError("Each Wan 3.0 reference image must be at most 20 MB.")
+            raise RuntimeError(f"Each {model_name} reference image must be at most 20 MB.")
     return paths, int(has_frame), previous_id
 
 
 def _validate_wan_reference_image(path: str) -> None:
     version = os.stat(path)
     _validate_wan_reference_image_content(path, version.st_size, version.st_mtime_ns)
+
+
+def _validate_wan_reference_files(scene: Scene, db: Session, *, allow_missing_still=False) -> None:
+    paths, _, _ = _wan_reference_paths(scene, db, allow_missing_still=allow_missing_still)
+    for path in paths:
+        _validate_wan_reference_image(path)
 
 
 @lru_cache(maxsize=128)
@@ -1412,11 +1630,11 @@ def _validate_wan_reference_image_content(path: str, size: int, modified: int) -
         stream = next(item for item in metadata["streams"] if item.get("codec_type") == "video")
         width, height = stream["width"], stream["height"]
     except (ValueError, KeyError, StopIteration) as exc:
-        raise RuntimeError("Wan 3.0 reference image is unreadable. Replace it with a valid JPG, PNG, BMP or WEBP.") from exc
+        raise RuntimeError("The reference image is unreadable. Replace it with a valid JPG, PNG, BMP or WEBP.") from exc
     if stream.get("codec_name") not in ("mjpeg", "png", "bmp", "webp"):
-        raise RuntimeError("Wan 3.0 reference images must contain JPG, PNG, BMP or WEBP data.")
+        raise RuntimeError("Reference images must contain JPG, PNG, BMP or WEBP data.")
     if not (240 <= width <= 8000 and 240 <= height <= 8000) or max(width, height) / min(width, height) > 8:
-        raise RuntimeError("Wan 3.0 reference images need 240–8000 pixels per side and an aspect ratio of at most 8:1.")
+        raise RuntimeError("Reference images need 240–8000 pixels per side and an aspect ratio of at most 8:1.")
     if stream.get("codec_name") == "png":
         alpha = subprocess.run(
             ["ffmpeg", "-v", "info", "-i", path, "-vf",
@@ -1425,12 +1643,12 @@ def _validate_wan_reference_image_content(path: str, size: int, modified: int) -
         )
         minimum = re.search(r"lavfi\.signalstats\.YMIN=(\d+)", alpha.stderr)
         if alpha.returncode != 0 or not minimum:
-            raise RuntimeError("Wan 3.0 could not verify the PNG reference. Use an opaque PNG or JPG.")
+            raise RuntimeError("Could not verify the PNG reference. Use an opaque PNG or JPG.")
         if int(minimum.group(1)) < 255:
-            raise RuntimeError("Wan 3.0 PNG reference images must be opaque. Flatten the transparent background first.")
+            raise RuntimeError("PNG reference images must be opaque. Flatten the transparent background first.")
 
 
-def _validate_seedance_reference_inputs(scene: Scene, db: Session, model_cfg: dict) -> None:
+def _validate_seedance_reference_inputs(scene: Scene, db: Session, model_cfg: dict, *, pending_still: bool = False) -> None:
     """Validate the actual audio route before paid still generation or submission."""
     _exact_video_duration(scene, model_cfg)
     resolutions = model_cfg.get("audio_resolutions") or model_cfg["resolutions"]
@@ -1441,10 +1659,24 @@ def _validate_seedance_reference_inputs(scene: Scene, db: Session, model_cfg: di
     aspects = model_cfg.get("audio_aspects") or model_cfg["aspects"]
     if aspect not in aspects:
         raise RuntimeError(f"{model_cfg['name']} audio mode does not support project aspect {aspect}. Supported aspects: {', '.join(aspects)}.")
-    portraits = _find_character_references(scene, db)
-    # Audio mode always creates a scene still when needed, or uses the
-    # previous clip's final frame. Both consume one reference image slot.
-    validate_reference_count(len(portraits) + 1, SEEDANCE_REFERENCE_LIMIT, model_cfg["name"])
+    _validate_video_references(scene, db, model_cfg)
+    portraits = _video_reference_paths(scene, db)
+    frame = scene.reference_image_path
+    if scene.chain_from_prev:
+        previous = db.exec(select(Scene).where(
+            Scene.project_id == scene.project_id, Scene.order == scene.order - 1,
+        )).first()
+        frame = previous.extracted_last_frame_path if previous else None
+        if previous and not active_video_timing_matches(db, previous):
+            raise RuntimeError(
+                f"Scene {previous.order}'s video belongs to an earlier song window. "
+                "Regenerate it for its current timing before using its final frame."
+            )
+        if not frame or not os.path.isfile(frame):
+            raise RuntimeError("Generate the previous scene before using its last frame.")
+    has_frame = bool(frame and os.path.isfile(frame))
+    count = len(unique_paths(([frame] if has_frame else []) + portraits)) + int(pending_still and not has_frame)
+    validate_reference_count(count, SEEDANCE_REFERENCE_LIMIT, model_cfg["name"])
 
 
 async def _generate_video_fal_seedance_audio(
@@ -1478,6 +1710,7 @@ async def _generate_video_fal_reference_audio(
         await _resume_fal_video_job(scene, db, resumable, engine)
         return
 
+    references = _validate_video_references(scene, db, model_cfg)
     if not is_wan:
         _validate_seedance_reference_inputs(scene, db, model_cfg)
 
@@ -1536,14 +1769,17 @@ async def _generate_video_fal_reference_audio(
         image_ref_paths.append(scene.reference_image_path)
 
     # 2) Character portraits
-    char_ref_paths = _find_character_references(scene, db)
+    n_frame = int(bool(image_ref_paths))
+    char_ref_paths = _video_reference_paths(scene, db)
     image_ref_paths.extend(char_ref_paths)
-    n_frame = int(len(image_ref_paths) > len(char_ref_paths))
+    image_ref_paths = unique_paths(image_ref_paths)
     previous_scene_id = None
     if is_wan:
         image_ref_paths, n_frame, previous_scene_id = _wan_reference_paths(scene, db)
         for path in image_ref_paths:
             await asyncio.to_thread(_validate_wan_reference_image, path)
+    if not is_wan:
+        prompt = reference_prompt(prompt, image_ref_paths, references)
 
     if not image_ref_paths:
         raise RuntimeError(
@@ -1575,10 +1811,11 @@ async def _generate_video_fal_reference_audio(
     # requested, and the model caps the video to match the audio.
     audio_actual_dur = await asyncio.to_thread(_probe_duration, audio_path)
     if is_wan:
-        if audio_actual_dur is None or audio_actual_dur > 15.0001 or abs(audio_actual_dur - duration) > 0.01:
-            raise RuntimeError("Wan 3.0 reference audio must match the requested scene length and be at most 15 seconds.")
+        maximum = max(video_durations(model_cfg, True))
+        if audio_actual_dur is None or audio_actual_dur > maximum + 0.0001 or abs(audio_actual_dur - duration) > 0.01:
+            raise RuntimeError(f"{model_name} reference audio must match the requested scene length and be at most {maximum} seconds.")
         if os.path.getsize(audio_path) > 15 * 1024 * 1024:
-            raise RuntimeError("Wan 3.0 reference audio must be at most 15 MB.")
+            raise RuntimeError(f"{model_name} reference audio must be at most 15 MB.")
     if audio_actual_dur is not None and audio_actual_dur < (duration - 0.3):
         # The slice is meaningfully shorter than we asked for — log a
         # warning so the user sees the cap reason in the backend output.
@@ -1589,21 +1826,20 @@ async def _generate_video_fal_reference_audio(
             f"likely cap the rendered video to ~{audio_actual_dur:.1f}s."
         )
 
-    # Upload audio + each image ref to fal.storage in parallel.
-    import asyncio as _asyncio
-    upload_tasks = [
-        fal_client.upload_file(audio_path),
-        *[fal_client.upload_file(p) for p in image_ref_paths],
-    ]
-    uploaded = await _asyncio.gather(*upload_tasks)
+    # Bound memory and network usage for casts of up to 50 images.
+    slots = asyncio.Semaphore(4)
+    async def upload(path):
+        async with slots:
+            return await fal_client.upload_file(path)
+    uploaded = await asyncio.gather(*(upload(path) for path in [audio_path, *image_ref_paths]))
     audio_url = uploaded[0]
     image_ref_urls = list(uploaded[1:])
 
     cost, detail = pricing.video_cost_fal_seedance_r2v(
         scene.video_model, duration, resolution,
     )
-    char_count = len(image_ref_paths) - n_frame if is_wan else len(char_ref_paths)
-    detail += f" + {n_frame} still + {char_count} char ref(s)"
+    char_count = len(_generation_reference_paths(scene, db, "video", references=references, characters_only=True))
+    detail += f" + {len(image_ref_paths)} image ref(s)"
 
     request_snapshot = {
         "route": route,
@@ -1615,6 +1851,9 @@ async def _generate_video_fal_reference_audio(
         "audio_duration": audio_actual_dur,
         "image_refs": len(image_ref_urls),
         "char_refs": char_count,
+        "visual_references": references,
+        "reference_image_paths": image_ref_paths,
+        "prompt": prompt,
         "frame_ref_included": bool(n_frame),
         "chained_from": previous_scene_id,
         "audio_start": scene.audio_start,
@@ -1717,6 +1956,8 @@ async def _generate_video_fal_reference_audio(
                 "chained_from": previous_scene_id,
                 "image_refs": request_snapshot.get("image_refs", len(image_ref_urls)),
                 "char_refs": request_snapshot.get("char_refs", char_count),
+                "visual_references": request_snapshot.get("visual_references", []),
+                "reference_image_paths": request_snapshot.get("reference_image_paths", []),
                 "frame_ref_included": request_snapshot.get(
                     "frame_ref_included",
                     bool(n_frame),
@@ -1768,8 +2009,9 @@ async def _extract_audio_segment(
             "Re-upload or re-generate the song before using audio-sync."
         )
 
-    start = round(scene.audio_start, 2)
-    end = round(scene.audio_end, 2)
+    # Match the studio's millisecond timeline for both playback and generation.
+    start = round(scene.audio_start, 3)
+    end = round(scene.audio_end, 3)
     natural_dur = max(0.0, end - start)
     duration = min(natural_dur, max_duration) if max_duration is not None else natural_dur
     if duration <= 0:
@@ -1780,7 +2022,7 @@ async def _extract_audio_segment(
 
     source_stat = os.stat(song.file_path)
     source_version = hashlib.sha256(
-        f"{song.file_path}:{source_stat.st_mtime_ns}:{source_stat.st_size}".encode()
+        f"decoded-v2:{song.file_path}:{source_stat.st_mtime_ns}:{source_stat.st_size}".encode()
     ).hexdigest()[:12]
     extension = "wav" if lossless else "mp3"
     dest = _storage(
@@ -1797,10 +2039,12 @@ async def _extract_audio_segment(
         ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
         if lossless else ["-c:a", "libmp3lame", "-q:a", "2"]
     )
+    # Seek on the decoded output so MP3 frames have their bit reservoir and
+    # filter history. Input seeking can mute the first consonant of a short take.
     cmd = [
         "ffmpeg", "-y", "-v", "error",
-        "-ss", f"{start}",
         "-i", song.file_path,
+        "-ss", f"{start}",
         "-vn", "-af", "apad", "-t", f"{duration}",
         *codec_args,
         temporary,
@@ -1836,12 +2080,18 @@ def _closest_supported(value: int, options: list[int]) -> int:
     return min(options, key=lambda x: (abs(x - value), x))
 
 
+def _duration_label(durations: list[int]) -> str:
+    if len(durations) > 3 and durations == list(range(durations[0], durations[-1] + 1)):
+        return f"{durations[0]}–{durations[-1]}s"
+    return ", ".join(f"{value}s" for value in durations)
+
+
 def _exact_video_duration(scene: Scene, model_cfg: dict) -> int:
     """Require the provider to support the planned scene length exactly."""
     duration = int(round(scene.audio_end - scene.audio_start))
     supported = video_durations(model_cfg, scene.audio_sync_enabled)
     if duration not in supported:
-        supported_label = ", ".join(f"{value}s" for value in supported)
+        supported_label = _duration_label(supported)
         raise RuntimeError(
             f"{model_cfg.get('name', scene.video_model)} cannot render scene "
             f"#{scene.order} at {duration}s. Supported durations: "
@@ -1854,12 +2104,13 @@ def _exact_video_duration(scene: Scene, model_cfg: dict) -> int:
 def _heygen_inputs(scene: Scene, db: Session, *, allow_missing_still: bool = False) -> tuple[str, list[str], str]:
     """Separate exact-frame inputs from references; portraits anchor identity."""
     cfg = VIDEO_MODELS[scene.video_model]
+    references = _validate_video_references(scene, db, cfg)
     audio = video_uses_audio_input(cfg, scene.audio_sync_enabled)
     reference = audio or scene.video_reference_mode == "character"
     mode = "reference_to_video" if reference else "image_to_video"
     raw_prompt = scene.video_prompt or scene.description or "Cinematic music video shot"
     prompt = _append_style(raw_prompt, db, scene.project_id)
-    portraits = _find_character_references(scene, db) if reference else []
+    portraits = _video_reference_paths(scene, db) if reference else []
     frame = scene.reference_image_path
     if scene.chain_from_prev:
         if reference and not audio:
@@ -1872,7 +2123,7 @@ def _heygen_inputs(scene: Scene, db: Session, *, allow_missing_still: bool = Fal
         frame = previous.extracted_last_frame_path
         if not frame or not os.path.isfile(frame):
             raise RuntimeError("Generate the previous scene's video before using its final frame.")
-    paths = list(dict.fromkeys(portraits))
+    paths = unique_paths(portraits)
     if not reference or audio:
         if frame and os.path.isfile(frame):
             if frame not in paths:
@@ -1883,17 +2134,20 @@ def _heygen_inputs(scene: Scene, db: Session, *, allow_missing_still: bool = Fal
         raise RuntimeError("HeyGen reference mode needs a named character portrait or scene image.")
     pending_frame = audio and allow_missing_still and not (frame and os.path.isfile(frame))
     if len(paths) + int(pending_frame) > 9:
-        raise RuntimeError("HeyGen accepts at most nine reference images. Reduce the named cast before generating.")
+        raise RuntimeError("HeyGen accepts at most nine reference images, including named portraits and attached images. Remove some references or set them to Image only.")
     characters = db.exec(select(Character).where(Character.project_id == scene.project_id)).all()
     labels = []
     if reference:
         for index, path in enumerate(paths, 1):
+            if any(ref["file_path"] == path for ref in references):
+                continue
             names = [c.name for c in characters if c.reference_image_path == path and path in portraits]
             if names:
                 labels.append(f"<Picture {index}> is the authoritative portrait of {', '.join(names)}. Preserve this character's face, hair and identity.")
             else:
                 labels.append(f"<Picture {index}> guides the setting, lighting and composition. Character identity must follow the separately supplied portraits.")
         prompt += "\n\n[REFERENCE IMAGES]\n" + "\n".join(labels)
+        prompt = reference_prompt(prompt, paths, references, picture=True)
     if audio:
         prompt += (
             "\n\n[SONG REFERENCE]\n<Audio 1> is the exact song excerpt for this scene. "
@@ -1930,7 +2184,10 @@ async def _generate_video_heygen(scene: Scene, db: Session, model_cfg: dict, eng
         "reference_mode": "song" if audio else scene.video_reference_mode,
         "audio_synced": audio, "audio_start": scene.audio_start, "audio_end": scene.audio_end,
         "chained_from": scene.order - 1 if scene.chain_from_prev else None,
-        "char_refs": len(_find_character_references(scene, db)) if mode == "reference_to_video" else 0,
+        "char_refs": len(_generation_reference_paths(scene, db, "video", characters_only=True)) if mode == "reference_to_video" else 0,
+        "image_refs": len(paths),
+        "visual_references": explicit_references(scene, db, "video"),
+        "reference_image_paths": paths,
         "idempotency_key": str(uuid.uuid4()),
     }
     scene.status = "generating_video"
@@ -2007,8 +2264,8 @@ async def _resume_heygen_video_job(scene: Scene, db: Session, job: GenerationJob
             db, scene, "video", dest, model_used=snapshot.get("model_key", "heygen-video-1"),
             cost_usd=job.cost_usd, cost_detail=job.cost_detail,
             metadata={key: snapshot.get(key) for key in (
-                "duration", "resolution", "reference_mode", "audio_synced", "char_refs",
-                "chained_from", "audio_start", "audio_end",
+                "duration", "resolution", "reference_mode", "audio_synced", "char_refs", "image_refs",
+                "chained_from", "audio_start", "audio_end", "visual_references", "reference_image_paths",
             )} | {"provider": "heygen", "aspect": snapshot.get("aspect_ratio")},
         )
         job.status = "completed"
@@ -2114,6 +2371,12 @@ def scene_generation_preflight(
         except RuntimeError as exc:
             errors.append(str(exc))
     char_refs = _find_character_references(scene, db)
+    if phase in ("video", "all") and model_cfg:
+        try:
+            _validate_video_references(scene, db, model_cfg)
+            char_refs = _video_reference_paths(scene, db)
+        except RuntimeError as exc:
+            errors.append(str(exc))
     audio_sync = bool(model_cfg and video_uses_audio_input(model_cfg, scene.audio_sync_enabled))
     character_mode = bool(
         model_cfg
@@ -2124,16 +2387,13 @@ def scene_generation_preflight(
     has_still = bool(
         scene.reference_image_path and os.path.exists(scene.reference_image_path)
     )
-    image_will_generate = phase == "image" or (
-        phase in ("video", "all")
-        and not scene.chain_from_prev
-        and not character_mode
-        and (not has_still or (force and phase == "all"))
+    image_will_generate = _needs_scene_still(
+        scene, model_cfg or {}, phase, force, has_references=bool(char_refs)
     )
 
     if image_will_generate:
         if not settings.openrouter_api_key:
-            errors.append("OPENROUTER_API_KEY is missing; image generation cannot be submitted.")
+            errors.append("OPENROUTER_API_KEY is missing. Image generation cannot be submitted.")
         if scene.image_model not in IMAGE_MODELS:
             errors.append(
                 f"Unknown image model '{scene.image_model}'. Choose an available image model."
@@ -2141,8 +2401,16 @@ def scene_generation_preflight(
         elif IMAGE_MODELS[scene.image_model].get("available") is False:
             errors.append(IMAGE_MODELS[scene.image_model].get("unavailable_reason") or "This image model is unavailable.")
         else:
-            image_cost_estimate, _ = pricing.image_cost(scene.image_model)
-            estimated_cost += image_cost_estimate
+            image_cfg = IMAGE_MODELS[scene.image_model]
+            if phase == "image":
+                provider, route = "openrouter", f"openrouter-{image_cfg['route']}"
+            try:
+                paths = _generation_reference_paths(scene, db, "image")
+                check_image_references(image_cfg, paths)
+                image_cost_estimate, _ = pricing.image_cost(scene.image_model, len(paths))
+                estimated_cost += image_cost_estimate
+            except (OSError, RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
 
     if phase in ("video", "all"):
         if not model_cfg:
@@ -2152,6 +2420,8 @@ def scene_generation_preflight(
         else:
             if model_cfg.get("available") is False:
                 errors.append(model_cfg.get("unavailable_reason") or "This video model is unavailable.")
+            if model_cfg.get("standard_unavailable_reason") and not audio_sync:
+                errors.append(model_cfg["standard_unavailable_reason"])
             raw_duration = int(round(scene.audio_end - scene.audio_start))
             durations = video_durations(model_cfg, scene.audio_sync_enabled)
             duration = raw_duration
@@ -2166,7 +2436,7 @@ def scene_generation_preflight(
                 else supported_res[0]
             )
             if duration not in durations:
-                supported_label = ", ".join(f"{value}s" for value in durations)
+                supported_label = _duration_label(durations)
                 errors.append(
                     f"{model_cfg.get('name', scene.video_model)} cannot render "
                     f"this {duration}s scene. Supported durations: "
@@ -2174,30 +2444,19 @@ def scene_generation_preflight(
                     "the scene length."
                 )
             if resolution != scene.resolution:
-                if model_cfg.get("provider") == "heygen" or audio_sync:
-                    errors.append(
-                        f"{model_cfg['name']} does not support {scene.resolution} in this mode. "
-                        f"Choose {', '.join(supported_res)} before generating."
-                    )
-                else:
-                    warnings.append(
-                        f"{scene.resolution} is unsupported; this request will use {resolution}."
-                    )
+                errors.append(
+                    f"{model_cfg['name']} does not support {scene.resolution} in this mode. "
+                    f"Choose {', '.join(supported_res)} before generating."
+                )
 
             project = db.get(Project, scene.project_id)
             aspect = project.aspect_ratio if project else "16:9"
             supported_aspects = (model_cfg.get("audio_aspects") if audio_sync else None) or model_cfg.get("aspects") or [aspect]
             if aspect not in supported_aspects:
-                if model_cfg.get("provider") == "heygen" or audio_sync:
-                    errors.append(
-                        f"{model_cfg['name']} song sync does not support project aspect {aspect}. "
-                        f"Supported aspects: {', '.join(supported_aspects)}."
-                    )
-                else:
-                    warnings.append(
-                        f"Project aspect {aspect} is unsupported; the provider's "
-                        "first supported aspect will be used."
-                    )
+                errors.append(
+                    f"{model_cfg['name']} does not support project aspect {aspect} in this mode. "
+                    f"Supported aspects: {', '.join(supported_aspects)}."
+                )
 
             if scene.audio_sync_enabled and not audio_sync:
                 warnings.append(
@@ -2205,12 +2464,12 @@ def scene_generation_preflight(
                     "accept reference audio; the OpenRouter video-only route will be used."
                 )
 
-            if model_cfg.get("fal_kling_mode"):
-                provider, route = "fal", "kling-elements"
+            if _uses_fal_frames(model_cfg, audio=audio_sync):
+                provider, route = "fal", "kling-elements" if model_cfg.get("fal_kling_mode") else "fal-frames"
                 if not settings.fal_api_key:
-                    errors.append("FAL_API_KEY is missing; Kling video generation cannot be submitted.")
+                    errors.append(f"FAL_API_KEY is missing. {model_cfg['name']} cannot be submitted.")
                 try:
-                    _kling_request_settings(scene, db, model_cfg)
+                    _fal_frame_settings(scene, db, model_cfg)
                 except RuntimeError as exc:
                     errors.append(str(exc))
                 video_cost_estimate, _ = pricing.video_cost(scene.video_model, duration, resolution)
@@ -2233,8 +2492,8 @@ def scene_generation_preflight(
                     warnings.append("HeyGen receives the song and named cast portraits as references. Exact first-frame continuity and precise singing/lip sync are not guaranteed.")
             elif audio_sync:
                 provider = "fal"
-                if model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
-                    route = "ltx-a2v" if model_cfg.get("audio_input_mode") == "ltx_a2v" else "wan-i2v-audio"
+                if model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
+                    route = FAL_FRAME_AUDIO_ROUTES[model_cfg["audio_input_mode"]]
                     video_cost_estimate, _ = pricing.video_cost_fal_frame_audio(
                         scene.video_model, duration, resolution,
                     )
@@ -2259,6 +2518,7 @@ def scene_generation_preflight(
                     )
                 video_cost_estimate, _ = pricing.video_cost(
                     scene.video_model, duration, resolution, with_audio=False,
+                    input_images=len(char_refs) if character_mode else 1 + int(bool(scene.target_end_frame_path)),
                 )
 
             previous_scene = None
@@ -2282,17 +2542,20 @@ def scene_generation_preflight(
                 and os.path.exists(previous_scene.extracted_last_frame_path)
             )
 
-            if audio_sync and model_cfg.get("audio_input_mode") in ("wan_i2v", "ltx_a2v"):
-                if model_cfg.get("audio_input_mode") == "wan_i2v":
+            if audio_sync and model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
+                try:
                     full_prompt = _append_style(prompt or "Cinematic music video shot", db, scene.project_id)
-                    if len(full_prompt) > 5000:
-                        errors.append("Wan 2.7 song sync accepts at most 5,000 prompt characters, including the project style.")
+                    _validate_frame_audio_prompt(full_prompt, model_cfg, duration)
                     frame_path = (
                         previous_scene.extracted_last_frame_path if has_chain_frame
                         else scene.reference_image_path if has_still and not image_will_generate else None
                     )
-                    if frame_path and os.path.getsize(frame_path) > 20 * 1024 * 1024:
-                        errors.append("Wan 2.7's first frame must be at most 20 MB. Use a smaller scene image.")
+                    if frame_path:
+                        _validate_fal_audio_start_frame(frame_path, model_cfg)
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+                if model_cfg.get("frame_anchoring"):
+                    warnings.append(model_cfg["audio_note"])
                 if scene.chain_from_prev and not has_chain_frame:
                     errors.append(
                         f"{model_cfg['name']} audio mode needs the previous scene's rendered last frame."
@@ -2306,13 +2569,13 @@ def scene_generation_preflight(
             elif audio_sync:
                 if model_cfg.get("fal_r2v_model_id") and model_cfg.get("audio_input_mode") != "wan_r2v":
                     try:
-                        _validate_seedance_reference_inputs(scene, db, model_cfg)
+                        _validate_seedance_reference_inputs(scene, db, model_cfg, pending_still=image_will_generate)
                     except RuntimeError as exc:
                         errors.append(str(exc))
                 if model_cfg.get("audio_input_mode") == "wan_r2v":
                     for validate in (
                         lambda: _wan_reference_request_settings(scene, db, model_cfg),
-                        lambda: _wan_reference_paths(scene, db, allow_missing_still=image_will_generate),
+                        lambda: _validate_wan_reference_files(scene, db, allow_missing_still=image_will_generate),
                     ):
                         try:
                             validate()
@@ -2334,7 +2597,7 @@ def scene_generation_preflight(
                     "first/last-frame conditioning is not used."
                 )
                 if model_cfg.get("audio_input_mode") == "wan_r2v":
-                    warnings.append("Wan 3.0 receives the song as an audio reference; precise singing or lip sync is not yet verified.")
+                    warnings.append(f"{model_cfg['name']} receives the song as an audio reference. Precise singing or lip sync is not yet verified.")
             elif character_mode:
                 if scene.chain_from_prev:
                     errors.append(
@@ -2342,7 +2605,7 @@ def scene_generation_preflight(
                     )
                 if not char_refs:
                     errors.append(
-                        "Character-reference mode needs a named cast character "
+                        "Reference mode needs an attached image or a named cast character "
                         "with an active portrait."
                     )
                 warnings.append(
@@ -2364,6 +2627,9 @@ def scene_generation_preflight(
                 elif not scene.chain_from_prev and not (has_still or image_will_generate):
                     errors.append("A reference still is required for frame mode.")
 
+            # Never quote a cheaper resolution in place of an unsupported one.
+            if resolution != scene.resolution:
+                video_cost_estimate = 0.0
             estimated_cost += video_cost_estimate
 
     return {

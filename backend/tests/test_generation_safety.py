@@ -106,7 +106,7 @@ def test_audio_preflight_rejects_quality_missing_from_fal_route(
     with Session(test_engine) as db:
         project, scene = _project_and_scene(
             db,
-            video_model="seedance-2.0",
+            video_model="seedance-2.0-fast",
             resolution="4K",
             audio_sync_enabled=True,
             reference_image_path=str(still),
@@ -124,7 +124,7 @@ def test_audio_preflight_rejects_quality_missing_from_fal_route(
     assert report["ready"] is False
     assert report["provider"] == "fal"
     assert report["route"] == "seedance-r2v"
-    assert report["estimated_video_cost"] == pytest.approx(0.72)
+    assert report["estimated_video_cost"] == 0
     assert any("4K" in error and "480p" in error for error in report["errors"])
     assert any("exact first/last-frame" in warning for warning in report["warnings"])
 

@@ -7,7 +7,7 @@ from app.models import Project
 
 def validate_video_defaults(model_key: str, resolution: str, aspect: str) -> dict:
     model = VIDEO_MODELS.get(model_key)
-    if not model or model.get("available") is False:
+    if not model or model.get("available") is False or model.get("standard_unavailable_reason"):
         raise HTTPException(400, "Choose an available default video model.")
     audio = video_uses_audio_input(model)
     resolutions = (model.get("audio_resolutions") if audio else None) or model.get("resolutions", [])
@@ -37,6 +37,7 @@ def apply_video_settings(scene, payload: dict, db, *, project_override=None) -> 
         payload.update(video_model=project.default_video_model,
                        resolution=project.default_video_resolution,
                        audio_sync_enabled=bool(config.get("requires_audio_input")))
-        if not config.get("supports_reference_images"):
+        # Kling accepts portraits together with a frame, never by themselves.
+        if not config.get("supports_reference_images") or config.get("fal_kling_mode"):
             payload["video_reference_mode"] = "frame"
     payload["video_model_override"] = override

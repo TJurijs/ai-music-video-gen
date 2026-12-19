@@ -27,7 +27,7 @@ export default function VideoModelCard({
   const resolutions = videoResolutions(model, audioSync);
   const durations = videoDurations(model, audioSync);
   const res = resolutions.includes(resolution) ? resolution : resolutions[0];
-  const rate = videoRate(model, res, audioSync);
+  const rate = videoRate(model, res, audioSync, false, duration);
   const minD = Math.min(...durations);
   const maxD = Math.max(...durations);
   const dRange = minD === maxD ? `${minD}s` : `${minD}–${maxD}s`;

@@ -1,0 +1,1257 @@
+{
+  "checked": "2026-12-18",
+  "source": "https://openrouter.ai/api/v1/videos/models",
+  "ids": [
+    "bytedance/seedance-2.6",
+    "meta/muse-video-2",
+    "black-forest-labs/flux-3-1-video",
+    "alibaba/happywan-prime",
+    "alibaba/happywan",
+    "heygen/heygen-avatar-6-turbo",
+    "heygen/heygen-avatar-6",
+    "bytedance/seedance-2.5-flash",
+    "google/gemini-omni-1.2-flash",
+    "google/gemini-omni-1.1-flash",
+    "tbc/mischief-1",
+    "x-ai/grok-imagine-video-1.5-lite",
+    "heygen/heygen-video-1",
+    "black-forest-labs/flux-video-edit",
+    "minimax/hailuo-3-max",
+    "alibaba/wan-3.0-prime",
+    "alibaba/wan-3.0",
+    "heygen/avatar-iv",
+    "black-forest-labs/flux-video-upscale",
+    "bytedance/seedance-2.0-mini",
+    "bytedance/seedance-2.5",
+    "black-forest-labs/flux-3-video",
+    "minimax/hailuo-3",
+    "runway/aleph-2",
+    "runway/gen-4.5",
+    "x-ai/grok-imagine-video-1.5",
+    "alibaba/happyhorse-1.1",
+    "alibaba/happyhorse-1.0",
+    "x-ai/grok-imagine-video",
+    "google/veo-3.1-fast",
+    "google/veo-3.1-lite",
+    "minimax/hailuo-2.3",
+    "bytedance/seedance-2.0",
+    "bytedance/seedance-2.0-fast",
+    "google/veo-3.1"
+  ],
+  "models": {
+    "bytedance/seedance-2.6": {
+      "supported_durations": [
+        -1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "video_tokens": "0.0000117",
+        "video_tokens_4k": "0.0000052",
+        "video_tokens_1080p": "0.0000128",
+        "video_tokens_without_audio": "0.0000117",
+        "video_tokens_with_video_input": "0.000007",
+        "video_tokens_4k_with_video_input": "0.0000032",
+        "video_tokens_1080p_with_video_input": "0.0000077"
+      }
+    },
+    "black-forest-labs/flux-3-1-video": {
+      "supported_durations": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "2K",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "2:1",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_second_output_low_2k": "26",
+        "cents_per_second_output_low_4k": "39",
+        "cents_per_second_output_high_2k": "28",
+        "cents_per_second_output_high_4k": "41",
+        "cents_per_second_output_low_720p": "10",
+        "cents_per_second_output_high_720p": "12",
+        "cents_per_second_output_low_1080p": "20",
+        "cents_per_second_reference_low_2k": "28",
+        "cents_per_second_reference_low_4k": "42",
+        "cents_per_second_output_high_1080p": "22",
+        "cents_per_second_reference_high_2k": "30",
+        "cents_per_second_reference_high_4k": "44",
+        "cents_per_second_reference_low_720p": "11",
+        "cents_per_second_reference_high_720p": "13",
+        "cents_per_second_reference_low_1080p": "21",
+        "cents_per_second_reference_high_1080p": "23"
+      }
+    },
+    "alibaba/happywan-prime": {
+      "supported_durations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_4k": "0.51",
+        "duration_seconds_480p": "0.068",
+        "duration_seconds_720p": "0.14",
+        "duration_seconds_1080p": "0.28",
+        "input_video_seconds_4k": "0.31",
+        "duration_seconds_4k_hdr": "0.59",
+        "input_video_seconds_480p": "0.0408",
+        "input_video_seconds_720p": "0.084",
+        "input_video_seconds_1080p": "0.168"
+      }
+    },
+    "alibaba/happywan": {
+      "supported_durations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_480p": "0.05",
+        "duration_seconds_720p": "0.1",
+        "duration_seconds_1080p": "0.2",
+        "input_video_seconds_480p": "0.05",
+        "input_video_seconds_720p": "0.1",
+        "input_video_seconds_1080p": "0.2"
+      }
+    },
+    "bytedance/seedance-2.5-flash": {
+      "supported_durations": [
+        -1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "video_tokens": "0.000007",
+        "video_tokens_without_audio": "0.000007",
+        "video_tokens_with_video_input": "0.0000043"
+      }
+    },
+    "google/gemini-omni-1.2-flash": {
+      "supported_durations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "4K",
+        "360p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_with_audio": "0.104256",
+        "duration_seconds_with_audio_4k": "0.208512",
+        "duration_seconds_with_audio_360p": "0.023172",
+        "duration_seconds_with_audio_720p": "0.069504"
+      }
+    },
+    "google/gemini-omni-1.1-flash": {
+      "supported_durations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "4K",
+        "360p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_with_audio": "0.104256",
+        "duration_seconds_with_audio_4k": "0.208512",
+        "duration_seconds_with_audio_360p": "0.023172",
+        "duration_seconds_with_audio_720p": "0.069504"
+      }
+    },
+    "tbc/mischief-1": {
+      "supported_durations": [
+        3,
+        5
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_video_output_second_480p": "0.5",
+        "cents_per_video_output_second_720p": "1"
+      }
+    },
+    "x-ai/grok-imagine-video-1.5-lite": {
+      "supported_durations": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3",
+        "21:9",
+        "5:2"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_image_input": "1",
+        "cents_per_video_output_second_480p": "2",
+        "cents_per_video_output_second_720p": "3",
+        "cents_per_video_output_second_1080p": "14"
+      }
+    },
+    "heygen/heygen-video-1": {
+      "supported_durations": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supported_resolutions": [
+        "480p",
+        "768p",
+        "1080p",
+        "2K"
+      ],
+      "supported_aspect_ratios": [
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_2k": "0.075",
+        "duration_seconds_480p": "0.02",
+        "duration_seconds_768p": "0.035",
+        "duration_seconds_1080p": "0.075",
+        "reference_input_images": "0.04",
+        "long_duration_seconds_2k": "0.075",
+        "long_duration_seconds_480p": "0.02",
+        "long_duration_seconds_768p": "0.035",
+        "long_duration_seconds_1080p": "0.075",
+        "reference_duration_seconds_2k": "0.095",
+        "reference_duration_seconds_480p": "0.025",
+        "reference_duration_seconds_768p": "0.05",
+        "reference_duration_seconds_1080p": "0.08",
+        "long_reference_duration_seconds_2k": "0.095",
+        "long_reference_duration_seconds_480p": "0.025",
+        "long_reference_duration_seconds_768p": "0.05",
+        "long_reference_duration_seconds_1080p": "0.08"
+      }
+    },
+    "minimax/hailuo-3-max": {
+      "supported_durations": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "768p",
+        "480p"
+      ],
+      "supported_aspect_ratios": [
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds": "0.08",
+        "duration_seconds_480p": "0.05",
+        "duration_seconds_768p": "0.08"
+      }
+    },
+    "alibaba/wan-3.0-prime": {
+      "supported_durations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_480p": "0.068",
+        "duration_seconds_720p": "0.14",
+        "duration_seconds_1080p": "0.28",
+        "input_video_seconds_480p": "0.068",
+        "input_video_seconds_720p": "0.14",
+        "input_video_seconds_1080p": "0.28"
+      }
+    },
+    "alibaba/wan-3.0": {
+      "supported_durations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_480p": "0.05",
+        "duration_seconds_720p": "0.1",
+        "duration_seconds_1080p": "0.2",
+        "input_video_seconds_480p": "0.05",
+        "input_video_seconds_720p": "0.1",
+        "input_video_seconds_1080p": "0.2"
+      }
+    },
+    "bytedance/seedance-2.0-mini": {
+      "supported_durations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p"
+      ],
+      "supported_aspect_ratios": [
+        "1:1",
+        "3:4",
+        "9:16",
+        "4:3",
+        "16:9",
+        "21:9",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "video_tokens": "0.0000035",
+        "video_tokens_without_audio": "0.0000035",
+        "video_tokens_with_video_input": "0.0000021"
+      }
+    },
+    "bytedance/seedance-2.5": {
+      "supported_durations": [
+        -1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "video_tokens": "0.0000107",
+        "video_tokens_1080p": "0.0000117",
+        "video_tokens_without_audio": "0.0000107",
+        "video_tokens_with_video_input": "0.0000064",
+        "video_tokens_1080p_with_video_input": "0.000007"
+      }
+    },
+    "black-forest-labs/flux-3-video": {
+      "supported_durations": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "2K",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "2:1",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_second_output": "15",
+        "cents_per_second_output_2k": "28",
+        "cents_per_second_output_4k": "41",
+        "cents_per_second_output_720p": "15",
+        "cents_per_second_output_1080p": "24",
+        "cents_per_second_video_continuation_2k": "31",
+        "cents_per_second_video_continuation_4k": "45",
+        "cents_per_second_video_continuation_720p": "21",
+        "cents_per_second_video_continuation_1080p": "27"
+      }
+    },
+    "minimax/hailuo-3": {
+      "supported_durations": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "2K"
+      ],
+      "supported_aspect_ratios": [
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds": "0.13",
+        "reference_images": "0.04"
+      }
+    },
+    "runway/gen-4.5": {
+      "supported_durations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "supported_resolutions": [
+        "720p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_second_output": "12"
+      }
+    },
+    "x-ai/grok-imagine-video-1.5": {
+      "supported_durations": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3",
+        "21:9",
+        "5:2"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_image_input": "1",
+        "cents_per_video_output_second_480p": "8",
+        "cents_per_video_output_second_720p": "14",
+        "cents_per_video_output_second_1080p": "25"
+      }
+    },
+    "alibaba/happyhorse-1.1": {
+      "supported_durations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_720p": "0.0988",
+        "duration_seconds_1080p": "0.1278"
+      }
+    },
+    "alibaba/happyhorse-1.0": {
+      "supported_durations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_720p": "0.0988",
+        "duration_seconds_1080p": "0.1694"
+      }
+    },
+    "x-ai/grok-imagine-video": {
+      "supported_durations": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3",
+        "21:9",
+        "5:2"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "cents_per_image_input": "0.2",
+        "cents_per_video_output_second_480p": "5",
+        "cents_per_video_output_second_720p": "7"
+      }
+    },
+    "google/veo-3.1-fast": {
+      "supported_durations": [
+        4,
+        6,
+        8
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_with_audio": "0.12",
+        "duration_seconds_with_audio_4k": "0.30",
+        "duration_seconds_without_audio": "0.10",
+        "duration_seconds_with_audio_720p": "0.10",
+        "duration_seconds_without_audio_4k": "0.25",
+        "duration_seconds_without_audio_720p": "0.08"
+      }
+    },
+    "google/veo-3.1-lite": {
+      "supported_durations": [
+        8,
+        4,
+        6
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_with_audio": "0.08",
+        "duration_seconds_without_audio": "0.05",
+        "duration_seconds_with_audio_720p": "0.05",
+        "duration_seconds_without_audio_720p": "0.03"
+      }
+    },
+    "minimax/hailuo-2.3": {
+      "supported_durations": [
+        6,
+        10
+      ],
+      "supported_resolutions": [
+        "1080p"
+      ],
+      "supported_aspect_ratios": [
+        "16:9"
+      ],
+      "supported_frame_images": [
+        "first_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds": "0.0817"
+      }
+    },
+    "bytedance/seedance-2.0": {
+      "supported_durations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p",
+        "1080p",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "1:1",
+        "3:4",
+        "9:16",
+        "4:3",
+        "16:9",
+        "21:9",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "video_tokens": "0.000007",
+        "video_tokens_4k": "0.000004",
+        "video_tokens_1080p": "0.0000077",
+        "video_tokens_without_audio": "0.000007",
+        "video_tokens_with_video_input": "0.0000043",
+        "video_tokens_4k_with_video_input": "0.0000024",
+        "video_tokens_1080p_with_video_input": "0.0000047"
+      }
+    },
+    "bytedance/seedance-2.0-fast": {
+      "supported_durations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supported_resolutions": [
+        "480p",
+        "720p"
+      ],
+      "supported_aspect_ratios": [
+        "1:1",
+        "3:4",
+        "9:16",
+        "4:3",
+        "16:9",
+        "21:9",
+        "9:21"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "video_tokens": "0.0000056",
+        "video_tokens_without_audio": "0.0000056",
+        "video_tokens_with_video_input": "0.0000033"
+      }
+    },
+    "google/veo-3.1": {
+      "supported_durations": [
+        4,
+        6,
+        8
+      ],
+      "supported_resolutions": [
+        "720p",
+        "1080p",
+        "4K"
+      ],
+      "supported_aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "supported_frame_images": [
+        "first_frame",
+        "last_frame"
+      ],
+      "pricing_skus": {
+        "duration_seconds_with_audio": "0.40",
+        "duration_seconds_with_audio_4k": "0.60",
+        "duration_seconds_without_audio": "0.20",
+        "duration_seconds_without_audio_4k": "0.40"
+      }
+    }
+  }
+}

@@ -29,6 +29,41 @@ def wan_scene(db, tmp_path, *, chained=False, duration=15):
     return scene
 
 
+@pytest.mark.parametrize("key,endpoint,resolution,price", [
+    ("happywan", "/alibaba/happy-wan/reference-to-video", "720p", 4.5),
+    ("happywan-prime", "/alibaba/happy-wan/prime/reference-to-video", "4K", 22.95),
+])
+@pytest.mark.asyncio
+async def test_happywan_sends_45_seconds_and_cast_with_verified_fields(
+    test_engine, tmp_path, fal_transport, monkeypatch, key, endpoint, resolution, price,
+):
+    monkeypatch.setattr(generation, "_probe_duration", lambda path: 45.0)
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, key, duration=45)
+        scene.resolution = resolution
+        scene.audio_sync_enabled = True
+        for index in range(10):
+            portrait = tmp_path / f"cast-{index}.jpg"
+            portrait.write_bytes(b"cast")
+            name = f"Performer{index}"
+            db.add(Character(project_id=scene.project_id, name=name,
+                             description="Singer", reference_image_path=str(portrait)))
+            scene.video_prompt += " " + name
+        db.add(scene)
+        db.commit()
+        report = generation.scene_generation_preflight(scene, db, phase="video")
+        assert report["ready"], report["errors"]
+        assert report["provider"] == "fal" and report["estimated_video_cost"] == pytest.approx(price)
+        await generation._run_pipeline(scene, db, test_engine, phase="video")
+        path, payload = fal_transport["payloads"][0]
+        assert path == endpoint and payload["resolution"] == resolution.lower()
+        assert payload["duration"] == 45 and "enable_prompt_expansion" not in payload
+        assert len(payload["reference_image_urls"]) == 12
+        assert payload["reference_audio_urls"] == ["https://media.invalid/exact.wav"]
+        assert fal_transport["slices"] == [(0, 45, {"lossless": True})]
+        assert fal_transport["conform"] == [45]
+
+
 @pytest.mark.parametrize("chained", [False, True])
 @pytest.mark.parametrize("resolution,cost", [("480p", 0.75), ("720p", 1.5), ("1080p", 3.0)])
 @pytest.mark.asyncio
@@ -179,13 +214,21 @@ async def test_wan3_resume_uses_saved_contract_without_new_upload_or_submission(
         assert metadata["resumed"] is True
 
 
+@pytest.mark.parametrize("resolution,cost", [("720p", 4.536), ("4K", 23.328)])
 @pytest.mark.asyncio
-async def test_seedance_still_uses_its_distinct_fields_and_audio_margin(test_engine, tmp_path, fal_transport):
+async def test_seedance_still_uses_its_distinct_fields_and_audio_margin(
+    test_engine, tmp_path, fal_transport, resolution, cost,
+):
     with Session(test_engine) as db:
         scene = make_scene(db, tmp_path, "seedance-2.0")
         scene.audio_sync_enabled = True
+        scene.resolution = resolution
+        report = generation.scene_generation_preflight(scene, db, phase="video")
+        assert report["ready"], report["errors"]
+        assert report["estimated_video_cost"] == cost
         await generation._run_pipeline(scene, db, test_engine, phase="video")
         _, payload = fal_transport["payloads"][0]
+        assert payload["resolution"] == resolution.lower()
         assert payload["duration"] == "15"
         assert payload["generate_audio"] is False
         assert "image_urls" in payload and "audio_urls" in payload

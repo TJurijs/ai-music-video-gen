@@ -24,10 +24,17 @@ export function videoAspects(model: VideoModel, audioSync = false): string[] {
     || (mode === "audio" ? model.audio_aspects || model.aspects : model.aspects);
 }
 
-export function videoRate(model: VideoModel, resolution: string, audioSync = false, characterMode = false): number | undefined {
-  return usesSongAudio(model, audioSync) ? model.audio_pricing?.[resolution]
+export function videoRate(model: VideoModel, resolution: string, audioSync = false, characterMode = false, seconds = 60): number | undefined {
+  const rate = usesSongAudio(model, audioSync) ? model.audio_pricing?.[resolution]
     : characterMode && model.reference_pricing ? model.reference_pricing[resolution]
     : model.pricing[resolution]?.without_audio;
+  if (rate != null && model.long_clip_after && seconds > model.long_clip_after)
+    return rate * (model.long_clip_multiplier ?? 1);
+  return rate;
+}
+
+export function billableVideoSeconds(duration: number, route: Pick<VideoCapabilities, "minimumBillableSeconds">): number {
+  return Math.max(duration, route.minimumBillableSeconds ?? 0);
 }
 
 export function audioUsesFirstFrame(model: VideoModel | undefined): boolean {

@@ -70,47 +70,39 @@ Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`.
 | `STORAGE_DIR` | Optional generated-media location |
 | `PUBLIC_BASE_URL` | Optional backend URL used in asset links |
 
-Model defaults and the model capability inventory live in
-[`backend/app/config.py`](backend/app/config.py). The Generate step also exposes
-the inventory as a collapsed model cheat sheet, including provider, price,
-frame/character/audio reference support, mutual exclusions, and face
-guardrail notes.
-
-The Projects screen shows whether OpenRouter, HeyGen and fal keys are present
-without exposing them or checking account validity. Restart the backend after
-changing `backend/.env` to refresh its configuration.
-
-Select **HeyGen Video 1** in a scene's video settings. It accepts 5–15 second
-clips at **480p** or **768p**. With **Audio reference → Scene song · HeyGen**, the
-app uploads the exact song excerpt, named characters' active portraits first,
-and the scene image as a composition reference. Without song input, frame mode
-animates the scene/chained first frame; character mode uses saved portraits.
-Singing and precise lip sync remain experimental. Assembly uses the original song.
-Preflight shows the selected mode's price; estimates include the 50% launch
-promotion through October 31, 2026 and switch to standard rates on November 1.
-Interrupted paid jobs can be resumed using their saved provider ID or the same
-idempotent request, within HeyGen's 24-hour idempotency window. An uncertain
-submission without an ID is blocked after that window to avoid a second charge.
-
-See the [September model review](docs/MODEL_CATALOG.md) for verified model
-additions and route limitations, and the [reliability review](docs/REFACTOR_REVIEW.md)
-for the latest fixes, verification and remaining limits.
+Open **Models** from Projects or the studio header. Select the inputs you
+need together to see compatible provider modes. The [video model guide](docs/VIDEO_MODELS_2026_12.md)
+covers frame anchors, composition guides, cast references and song input.
+Model defaults and prices live in [config.py](backend/app/config.py).
+The Projects page reports configured keys. It does not check balances.
+Restart the backend after editing `backend/.env`.
 
 ## Workflow
 
-1. Create a project and choose an aspect ratio and visual direction.
-2. Upload one song or generate one with Suno. Audio is validated before it is
-   accepted and then analyzed for duration, beats, sections, lyrics, and theme.
-3. Add or suggest characters and optionally generate portrait references.
-4. Plan the full song or start with one scene. A failed re-plan leaves the
-   current plan untouched.
-5. Generate a scene still and video. The preflight shows snapped duration,
-   resolution, route, warnings, and estimated cost before paid submission.
-6. For continuity, chain a new scene from the real extracted last frame of the
-   previous clip. Character-reference mode is an alternative when a model
-   cannot combine frame anchors and separate character images.
-7. Assemble the contiguous completed scene prefix with the original song.
-   Missing middle scenes are reported and block accidental partial assembly.
+1. **Song** — Upload audio or generate a track. Analysis finds beats, sections
+   and lyrics. Export always uses the original song.
+2. **Characters** — Optionally add recurring cast members. The active portrait
+   follows a name in a scene or prompt. Explicitly attached views stay pinned.
+3. **Scene plan** — Choose the video model and input mode before splitting.
+   Use adaptive cuts for musical phrasing or fixed lengths for predictable clips.
+   Add a scene manually or create another version to try a different edit.
+   Select a shot in the timeline for timing, descriptions and prompts.
+4. **Generate** — Pick a scene, then open **Settings & inputs**. Set its
+   first frame, link the previous ending, or choose reference mode. A linked
+   scene waits for its source. Models that use composition guides can change
+   the framing. Choose an optional last image where supported. Use **Add image**
+   for portraits, uploaded images, stills, frames captured from other videos,
+   or a new AI-generated reference. Set each attachment to Still, Video or Both.
+   In song and reference mode, an existing image plus cast references can guide
+   the shot. Portraits alone also work without generating a paid still.
+   Check the provider, timing, inputs and estimated cost before confirming.
+5. **Export** — Review the sequence and assemble the finished opening or full
+   video. Complete missing shots and resolve overlapping takes first.
+
+**Defaults** applies to the current plan version. Save to preserve scene overrides.
+Apply to all scenes requires confirmation and reports incompatible clips. Previous
+renders stay in history. If a render was interrupted, look for **Resume video**
+before starting a replacement.
 
 ## Reliability model
 

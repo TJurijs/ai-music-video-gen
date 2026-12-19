@@ -1,0 +1,83 @@
+{
+  "checked": "2026-12-18",
+  "source": "https://openrouter.ai/api/v1/models",
+  "models": {
+    "google/gemini-helium": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.0000015",
+      "completion": "0.0000075"
+    },
+    "google/gemini-4-neon": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.000003",
+      "completion": "0.000015"
+    },
+    "google/gemini-4-hydrogen": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.0000015",
+      "completion": "0.0000075"
+    },
+    "google/gemini-4-carbon": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.000004",
+      "completion": "0.00002"
+    },
+    "google/gemini-4-argon": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.000004",
+      "completion": "0.00002"
+    },
+    "google/gemini-3.8-flash": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.000000825",
+      "completion": "0.000004125"
+    },
+    "google/gemini-3.5-flash-lite": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.0000003",
+      "completion": "0.0000025"
+    },
+    "google/gemini-3.5-flash": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.0000015",
+      "completion": "0.000009"
+    },
+    "google/gemini-3.1-flash-lite": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.00000025",
+      "completion": "0.0000015"
+    },
+    "google/gemini-3.1-pro-preview": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.000002",
+      "completion": "0.000012"
+    },
+    "google/gemini-3-flash-preview": {
+      "json": true,
+      "vision": true,
+      "text": true,
+      "prompt": "0.0000005",
+      "completion": "0.000003"
+    }
+  }
+}

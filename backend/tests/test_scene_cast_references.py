@@ -7,8 +7,8 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.models import Character, Project, SceneAsset
 from app.services import generation_service as generation, openrouter
-from test_audio_video_workflows import fal_transport, make_scene
-from test_new_model_workflows import submitted_payloads, _scene_with_portraits, _image_bytes
+from test_audio_video_workflows import make_scene
+from test_new_model_workflows import _scene_with_portraits, _image_bytes
 
 
 @pytest.mark.parametrize("field", ["description", "image_prompt", "video_prompt"])

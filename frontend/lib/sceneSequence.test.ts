@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contiguousDoneSequence } from "./sceneSequence";
+import { assemblyRanges, contiguousDoneSequence } from "./sceneSequence";
 import type { Scene } from "./types";
 
 function scene(id: number, order: number, status: Scene["status"]): Scene {
@@ -20,6 +20,14 @@ function scene(id: number, order: number, status: Scene["status"]): Scene {
   };
 }
 
+it("caps the last shot at the song end without scaling earlier cut positions", () => {
+  const clips = [scene(1, 3, "done"), scene(2, 4, "done"), scene(3, 5, "done")];
+  expect(assemblyRanges(clips, 2.4).map(({ start, end }) => [start, end]))
+    .toEqual([[0, 1], [1, 2], [2, 2.4]]);
+  expect(assemblyRanges(clips, 0).map(({ end }) => end)).toEqual([1, 2, 3]);
+  expect(assemblyRanges(clips, 1.5).map(({ end }) => end)).toEqual([1, 1.5]);
+});
+
 describe("contiguousDoneSequence", () => {
   it("sorts scenes and returns only the finished prefix", () => {
     const result = contiguousDoneSequence([
@@ -30,6 +38,12 @@ describe("contiguousDoneSequence", () => {
     expect(result.orderedScenes.map((item) => item.order)).toEqual([1, 2, 3]);
     expect(result.doneScenes.map((item) => item.order)).toEqual([1]);
     expect(result.hasCompletedAfterGap).toBe(true);
+  });
+
+  it("stops at a previously rendered clip whose timing changed", () => {
+    const result = contiguousDoneSequence([scene(1,1,"done"), {...scene(2,2,"done"),video_timing_stale:true}]);
+    expect(result.doneScenes).toHaveLength(1);
+    expect(result.hasCompletedAfterGap).toBe(false);
   });
 
   it("allows a normal partial prefix when nothing is complete after it", () => {

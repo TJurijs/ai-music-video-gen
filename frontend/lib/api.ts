@@ -1,6 +1,7 @@
 import type {
   Project, Song, Scene, SceneAsset, Character, GenerationJob, ModelsConfig,
-  ProjectCosts, GenerationPhase, GenerationPreflight,
+  ProjectCosts, GenerationPhase, GenerationPreflight, VisualInputRequest,
+  ReferenceImage, ReferenceImageGuide, ReferenceImageGenerationRequest,
 } from "./types";
 
 const BASE = "/api";
@@ -77,11 +78,20 @@ export const api = {
   },
   projects: {
     list: () => request<Project[]>("/projects"),
+    listPlanVersions: (id: number) => request<{ id: number; name: string; scene_count: number }[]>(`/projects/${id}/plan-versions`),
+    createPlanVersion: (id: number, name: string, copyScenes: boolean) =>
+      request<Project>(`/projects/${id}/plan-versions`, {
+        method: "POST", body: JSON.stringify({ name, copy_scenes: copyScenes }),
+      }),
     get: (id: number) => request<Project>(`/projects/${id}`),
     create: (data: { name: string; description?: string; style?: string; aspect_ratio?: string }) =>
       request<Project>("/projects", { method: "POST", body: JSON.stringify(data) }),
     update: (id: number, data: Partial<Project>) =>
       request<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+    applyGenerationDefaults: (id: number, data: Pick<Project, "default_image_model" | "default_video_model" | "default_video_resolution">) =>
+      request<Project & { defaults_application: { image_scenes: number; video_scenes: number; skipped_video: { order: number; reason: string }[] } }>(
+        `/projects/${id}`, { method: "PATCH", body: JSON.stringify({ ...data, apply_defaults_to_all_scenes: true }) },
+      ),
     delete: (id: number) => request<void>(`/projects/${id}`, { method: "DELETE" }),
     expandStyle: (style: string, llm_model?: string) =>
       request<{ expanded: string }>("/projects/expand-style", {
@@ -101,12 +111,12 @@ export const api = {
       if (!res.ok) throw await responseError(res);
       return res.json();
     },
-    generateCharacterPortrait: (projectId: number, charId: number, image_model = "gemini-flash-image") =>
+    generateCharacterPortrait: (projectId: number, charId: number, image_model?: string) =>
       request<{ message: string; character_id: number }>(`/projects/${projectId}/characters/${charId}/portrait`, {
         method: "POST",
         body: JSON.stringify({ image_model }),
       }),
-    suggestCharacters: (projectId: number, data: { visual_style?: string; count?: number }) =>
+    suggestCharacters: (projectId: number, data: { visual_style?: string; count?: number; llm_model?: string }) =>
       request<{ characters: Character[]; visual_style_used: string }>(
         `/projects/${projectId}/characters/suggest`,
         { method: "POST", body: JSON.stringify(data) },
@@ -148,15 +158,16 @@ export const api = {
   songs: {
     get: (id: number) => request<Song>(`/songs/${id}`),
     delete: (id: number) => request<void>(`/songs/${id}`, { method: "DELETE" }),
-    analyze: (id: number) =>
+    analyze: (id: number, llm_model?: string) =>
       request<{ message: string; song_id: number; song: Song }>(
-        `/songs/${id}/analyze`,
+        `/songs/${id}/analyze${llm_model ? `?llm_model=${encodeURIComponent(llm_model)}` : ""}`,
         { method: "POST" },
       ),
-    upload: async (projectId: number, title: string, artist: string, file: File): Promise<Song> => {
+    upload: async (projectId: number, title: string, artist: string, file: File, llm_model?: string): Promise<Song> => {
       const form = new FormData();
       form.append("file", file);
       const params = new URLSearchParams({ project_id: String(projectId), title, artist });
+      if (llm_model) params.set("llm_model", llm_model);
       const res = await fetch(`${BASE}/songs/upload?${params}`, { method: "POST", body: form });
       if (!res.ok) throw await responseError(res);
       return res.json();
@@ -170,6 +181,7 @@ export const api = {
       lyrics?: string;
       instrumental?: boolean;
       source: "suno";
+      llm_model?: string;
     }) => request<Song>("/songs/generate", { method: "POST", body: JSON.stringify(data) }),
   },
 
@@ -185,6 +197,25 @@ export const api = {
       request<Scene>(`/scenes/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
     setEndFrame: (id: number, sourceSceneId: number | null) =>
       request<Scene>(`/scenes/${id}/end-frame`, { method: "POST", body: JSON.stringify({ source_scene_id: sourceSceneId }) }),
+    addVisualInput: (id: number, data: VisualInputRequest) =>
+      request<Scene>(`/scenes/${id}/visual-inputs`, { method: "POST", body: JSON.stringify(data) }),
+    listReferenceImages: (id: number) => request<ReferenceImage[]>(`/scenes/${id}/reference-images`),
+    listReferenceGuides: (id: number) => request<ReferenceImageGuide[]>(`/scenes/${id}/reference-images/guides`),
+    generateReferenceImage: (id: number, data: ReferenceImageGenerationRequest) =>
+      request<ReferenceImage>(`/scenes/${id}/reference-images/generate`, { method: "POST", body: JSON.stringify(data) }),
+    uploadVisualInput: async (id: number, file: File, data: VisualInputRequest): Promise<Scene> => {
+      const form = new FormData();
+      form.append("file", file);
+      const { purpose, role, usage, label, view, crop } = data;
+      form.append("metadata", JSON.stringify({ purpose, role, usage, label, view, ...(crop ? { crop } : {}) }));
+      const res = await fetch(`${BASE}/scenes/${id}/visual-inputs/upload`, { method: "POST", body: form });
+      if (!res.ok) throw await responseError(res);
+      return res.json();
+    },
+    deleteVisualReference: (id: number, referenceId: number) =>
+      request<Scene>(`/scenes/${id}/visual-references/${referenceId}`, { method: "DELETE" }),
+    updateVisualReference: (id: number, referenceId: number, data: Partial<Pick<import("./types").SceneVisualReference, "usage" | "role" | "label" | "view">>) =>
+      request<Scene>(`/scenes/${id}/visual-references/${referenceId}`, { method: "PATCH", body: JSON.stringify(data) }),
     updateTiming: (id: number, data: { duration: number; video_model?: string; resolution?: string; audio_sync_enabled?: boolean; image_model?: string; image_model_override?: boolean; video_model_override?: boolean; video_reference_mode?: "frame" | "character"; chain_from_prev?: boolean; kling_elements?: import("./types").KlingElementSelection[] }) =>
       request<{ scenes: Scene[]; shifted_scenes: number }>(`/scenes/${id}/timing`, { method: "POST", body: JSON.stringify(data) }),
     delete: (id: number) => request<void>(`/scenes/${id}`, { method: "DELETE" }),
@@ -215,6 +246,8 @@ export const api = {
       request<Scene>(`/scenes/${sceneId}/chain-next`, { method: "POST" }),
     generateBatch: (data: {
       timing_mode?: "fixed" | "adaptive";
+      video_reference_mode?: "frame" | "character";
+      chain_scenes?: boolean;
       video_model?: string;
       resolution?: string;
       audio_sync_enabled?: boolean;

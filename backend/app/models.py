@@ -5,6 +5,8 @@ from datetime import datetime
 
 class Project(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
+    plan_version_root_id: Optional[int] = None
+    plan_version_name: Optional[str] = None
     name: str
     description: Optional[str] = None
     style: Optional[str] = None
@@ -19,7 +21,7 @@ class Project(SQLModel, table=True):
     scene_plan_token: Optional[str] = None
     scene_plan_claim: Optional[str] = None
     default_image_model: str = "gemini-3.1-flash-image"
-    default_video_model: str = "kling-v3.0-pro"
+    default_video_model: str = "wan-3.0"
     default_video_resolution: str = "720p"
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
@@ -125,7 +127,7 @@ class Scene(SQLModel, table=True):
     image_prompt: Optional[str] = None
     reference_image_path: Optional[str] = None
     video_path: Optional[str] = None
-    video_model: str = Field(default="kling-v3.0-pro")
+    video_model: str = Field(default="wan-3.0")
     image_model: str = Field(default="gemini-3.1-flash-image")
     image_model_override: bool = False
     video_model_override: bool = False
@@ -186,6 +188,10 @@ class Scene(SQLModel, table=True):
         back_populates="scene",
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
     )
+    visual_references: List["SceneReference"] = Relationship(
+        back_populates="scene",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"},
+    )
     jobs: List["GenerationJob"] = Relationship(
         back_populates="scene",
         sa_relationship_kwargs={"passive_deletes": True},
@@ -211,6 +217,32 @@ class SceneAsset(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
     scene: Optional["Scene"] = Relationship(back_populates="assets")
+
+
+class SceneReference(SQLModel, table=True):
+    """A pinned image input, independent of its source's active version.
+
+    Provenance IDs deliberately are not foreign keys: deleting the original
+    scene or portrait must not invalidate another scene's saved snapshot.
+    """
+    id: Optional[int] = Field(default=None, primary_key=True)
+    scene_id: int = Field(foreign_key="scene.id", index=True)
+    role: str = "location"
+    usage: str = "image"
+    label: str
+    view: str = "front"
+    file_path: str
+    source_kind: str
+    source_scene_id: Optional[int] = None
+    source_asset_id: Optional[int] = None
+    source_character_id: Optional[int] = None
+    source_portrait_asset_id: Optional[int] = None
+    source_generation_job_id: Optional[int] = None
+    timestamp_seconds: Optional[float] = None
+    crop_json: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+    scene: Optional["Scene"] = Relationship(back_populates="visual_references")
 
 
 class ScenePromptVersion(SQLModel, table=True):

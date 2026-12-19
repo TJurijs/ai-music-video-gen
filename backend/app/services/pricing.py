@@ -15,10 +15,13 @@ LLM_PLAN_FLAT_USD = 0.06            # Planning fallback; actual usage replaces t
 LLM_EXPAND_FLAT_USD = 0.005         # Per-scene prompt expansion
 
 
-def image_cost(model_key: str) -> tuple[float, str]:
+def image_cost(model_key: str, reference_count: int = 0) -> tuple[float, str]:
     cfg = IMAGE_MODELS.get(model_key, {})
-    price = cfg.get("price_per_image", 0.04)
-    return price, f"{cfg.get('name', model_key)} · 1 image (estimate)"
+    price = cfg.get("price_per_image", 0.04) + reference_count * cfg.get("price_per_reference", 0.0)
+    detail = f"{cfg.get('name', model_key)} · 1 image"
+    if reference_count:
+        detail += f" + {reference_count} image ref(s)"
+    return round(price, 6), f"{detail} (estimate)"
 
 
 def video_cost(
@@ -26,6 +29,8 @@ def video_cost(
     duration_seconds: int,
     resolution: str = "720p",
     with_audio: bool = False,
+    *,
+    input_images: int = 1,
 ) -> tuple[float, str]:
     cfg = VIDEO_MODELS.get(model_key, {})
     if cfg.get("provider") == "heygen":
@@ -36,9 +41,12 @@ def video_cost(
     res_pricing = pricing.get(resolution) or pricing.get("720p") or {}
     audio_key = "with_audio" if with_audio else "without_audio"
     rate = res_pricing.get(audio_key) or next(iter(res_pricing.values()), 0.05)
-    total = round(rate * duration_seconds, 4)
+    per_image = cfg.get("input_image_price", 0)
+    total = round(rate * duration_seconds + per_image * input_images, 4)
     name = cfg.get("name", model_key)
     suffix = " +audio" if with_audio else ""
+    if per_image:
+        suffix += f" + {input_images} input image(s) × ${per_image}"
     return total, f"{name} · {duration_seconds}s × ${rate}/s @ {resolution}{suffix} (estimate)"
 
 
@@ -79,9 +87,13 @@ def video_cost_fal_frame_audio(
     cfg = VIDEO_MODELS.get(model_key, {})
     table = cfg.get("audio_pricing") or {"720p": 0.10, "1080p": 0.15}
     rate = table.get(resolution) or next(iter(table.values()))
-    total = round(rate * duration_seconds, 4)
+    if cfg.get("long_clip_after") and duration_seconds > cfg["long_clip_after"]:
+        rate = round(rate * cfg["long_clip_multiplier"], 8)
+    billed_seconds = max(duration_seconds, cfg.get("minimum_billable_seconds", 0))
+    total = round(rate * billed_seconds, 4)
     name = cfg.get("name", model_key)
-    return total, f"{name} song sync (fal) · {duration_seconds}s × ${rate}/s @ {resolution} (estimate)"
+    minimum = " session minimum" if billed_seconds > duration_seconds else ""
+    return total, f"{name} song sync (fal) · {billed_seconds}s{minimum} × ${rate}/s @ {resolution} (estimate)"
 
 
 # Retained for callers of the previously Wan-only rate helper.

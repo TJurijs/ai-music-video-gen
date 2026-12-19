@@ -304,6 +304,8 @@ async def trigger_assembly(
         select(Scene).where(Scene.project_id == project_id).order_by(Scene.order)
     ).all()
     done_count = 0
+    if any(current.audio_start < previous.audio_end - 0.001 for previous, current in zip(scenes, scenes[1:])):
+        raise HTTPException(400, "This plan contains overlapping takes. Download the preferred video from Generate Scenes.")
     while done_count < len(scenes) and scenes[done_count].status == "done":
         done_count += 1
     if done_count == 0:

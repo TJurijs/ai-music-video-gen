@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { positionInScene, sceneAtPosition, songPosition, versionHref } from "./planVersions";
+
+const first = { id: 7, audio_start: 28, audio_end: 32 };
+const reply = { id: 8, audio_start: 32, audio_end: 36 };
+const duet = { id: 37, audio_start: 28, audio_end: 36 };
+
+describe("switching scene plans", () => {
+  it("keeps the reply selected after a round trip through a combined scene", () => {
+    const at = positionInScene(reply, null);
+    expect(sceneAtPosition([duet], at)).toBe(duet.id);
+    const back = positionInScene(duet, at);
+    expect(sceneAtPosition([first, reply], back)).toBe(reply.id);
+    expect(positionInScene(first, back)).toBe(28);
+  });
+
+  it("selects the shot that starts at a cut, and a later starting test when takes overlap", () => {
+    expect(sceneAtPosition([first, reply], 31.999)).toBe(first.id);
+    expect(sceneAtPosition([reply, first], 32)).toBe(reply.id);
+    expect(sceneAtPosition([duet, reply], 32.375)).toBe(reply.id);
+    expect(sceneAtPosition([reply, duet], 32.375)).toBe(reply.id);
+  });
+
+  it("leaves the normal Generate selection alone for missing times and gaps", () => {
+    for (const search of ["", "?at=", "?at=-1", "?at=oops", "?at=Infinity", "?at= "]) {
+      expect(songPosition(search)).toBeNull();
+      expect(sceneAtPosition([first, reply], songPosition(search))).toBeNull();
+    }
+    expect(sceneAtPosition([reply], 30)).toBeNull();
+    expect(sceneAtPosition([reply], 36)).toBeNull();
+    expect(sceneAtPosition([], 0)).toBeNull();
+  });
+
+  it("preserves the workflow step and carries song time only for Generate", () => {
+    expect(versionHref(13, 4, songPosition("?at=0"))).toBe("/projects/13?step=4&at=0");
+    expect(versionHref(13, 4, songPosition("?step=4&at=32.375"))).toBe("/projects/13?step=4&at=32.375");
+    expect(versionHref(13, 4, null)).toBe("/projects/13?step=4");
+    for (const step of [1, 2, 3, 5]) expect(versionHref(12, step, 32)).toBe(`/projects/12?step=${step}`);
+  });
+});

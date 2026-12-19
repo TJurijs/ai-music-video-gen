@@ -201,8 +201,9 @@ async def test_fal_cancellation_keeps_remote_handle_when_unconfirmed(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("writer,fail_analysis", [(None, False), ("google/gemini-helium", False), ("google/gemini-4-neon", True)])
 async def test_suno_retry_polls_saved_task_without_resubmitting(
-    test_engine, tmp_path: Path, monkeypatch,
+    test_engine, tmp_path: Path, monkeypatch, writer, fail_analysis,
 ):
     monkeypatch.setattr(songs_router, "engine", test_engine)
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path / "storage"))
@@ -224,8 +225,12 @@ async def test_suno_retry_polls_saved_task_without_resubmitting(
     async def validate(_path, _kind):
         return {}
 
-    async def skip_analysis(_song_id):
-        return None
+    analysis_calls = []
+
+    async def skip_analysis(_song_id, llm_model=None):
+        analysis_calls.append((_song_id, llm_model))
+        if fail_analysis:
+            raise RuntimeError("Analysis unavailable")
 
     monkeypatch.setattr(suno, "submit_song", submit_song)
     monkeypatch.setattr(suno, "poll_song", poll_song)
@@ -261,7 +266,8 @@ async def test_suno_retry_polls_saved_task_without_resubmitting(
         song_id = song.id
         job_id = job.id
 
-    await songs_router._generate_and_analyze_bg(song_id, None)
+    await songs_router._generate_and_analyze_bg(song_id, None, llm_model=writer)
+    assert analysis_calls == [(song_id, writer)]
 
     with Session(test_engine) as verify:
         saved_song = verify.get(Song, song_id)
@@ -270,3 +276,5 @@ async def test_suno_retry_polls_saved_task_without_resubmitting(
         assert saved_song.file_path and Path(saved_song.file_path).is_file()
         assert saved_song.lyrics == "saved lyrics"
         assert saved_job.status == "completed"
+        if fail_analysis:
+            assert "Retry analysis" in saved_song.error_message

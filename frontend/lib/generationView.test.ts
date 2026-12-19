@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generationView, videoReadinessReason } from "./generationView";
+import { generationView, singleGenerationForce, videoReadinessReason } from "./generationView";
 import type { GenerationJob, ModelsConfig, Project, Scene } from "./types";
 
 const scene = (id: number, changes: Partial<Scene> = {}): Scene => ({
@@ -11,6 +11,14 @@ const models = { video: { test: { name: "Test", durations: [5], supports_referen
 const project = (scenes: Scene[]): Project => ({ id: 1, name: "Test", aspect_ratio: "16:9", created_at: "", updated_at: "", scenes });
 
 describe("generation work selection", () => {
+  it("requests explicit regeneration for a completed scene even when its video URL is missing", () => {
+    expect(singleGenerationForce(scene(1, { status: "done", video_url: undefined }), "video", false, false)).toBe(true);
+    expect(singleGenerationForce(scene(1, { status: "done" }), "all", false, false)).toBe(true);
+    expect(singleGenerationForce(scene(1), "video", false, false)).toBe(false);
+    expect(singleGenerationForce(scene(1, { status: "done" }), "image", false, false)).toBe(false);
+    expect(singleGenerationForce(scene(1, { status: "done" }), "video", true, true)).toBe(false);
+    expect(singleGenerationForce(scene(1), "image", true, true)).toBe(true);
+  });
   it("offers recovery for a HeyGen submission whose response was lost", () => {
     const p = project([scene(1, { video_model: "removed", status: "error" })]);
     const jobs = [{ id: 1, scene_id: 1, provider: "heygen", job_type: "video", status: "running", request_json: '{"payload":{},"idempotency_key":"saved"}' }] as GenerationJob[];
@@ -137,6 +145,14 @@ describe("audio-driven scene readiness", () => {
     const longer = { ...s, audio_end: 30, reference_image_url: "/scene.jpg" };
     expect(videoReadinessReason(longer, withSong([longer]), audioModels)).toContain("cannot render 30s");
     expect(videoReadinessReason({ ...longer, audio_sync_enabled: false }, withSong([longer]), audioModels)).toBeNull();
+  });
+
+  it("omits a still for portrait-guided audio but requires a linked ending when explicitly selected", () => {
+    const s = scene(2, { video_model: "wan3", description: "Al sings", audio_sync_enabled: true });
+    const p = withSong([s]);
+    expect(generationView(p, audioModels, []).stills).toHaveLength(0);
+    expect(videoReadinessReason({...s,chain_from_prev:true},p,audioModels)).toContain("Generate scene #1 first");
+    expect(videoReadinessReason({...s,target_end_frame_url:"/last.jpg"},p,audioModels)).toContain("saved last frame");
   });
 
   it("requires the song for LTX even if a saved scene has its audio flag off", () => {

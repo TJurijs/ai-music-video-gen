@@ -81,6 +81,46 @@ def test_chained_scenes_keep_every_frame_and_planned_duration(test_engine, tmp_p
     assert float(stream["duration"]) == pytest.approx(6.0, abs=0.001)
 
 
+def test_fractional_scene_cuts_round_on_the_song_clock():
+    scenes = [
+        Scene(project_id=1, order=i + 1, audio_start=5 + i * 1.1, audio_end=5 + (i + 1) * 1.1)
+        for i in range(5)
+    ]
+    assert assembly._scene_frame_counts(scenes, 24) == [26, 27, 26, 27, 26]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg required")
+def test_export_cuts_stay_on_song_frames_with_surplus_and_short_clips(test_engine, tmp_path, monkeypatch):
+    """Total length alone can hide a one-frame slip at every hard cut."""
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    song = tmp_path / "song.wav"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", str(song),
+    ], check=True, capture_output=True, timeout=30)
+    with Session(test_engine) as db:
+        project = Project(name="Mixed frame counts")
+        db.add(project)
+        db.flush()
+        project_id = project.id
+        db.add(Song(project_id=project_id, title="Song", file_path=str(song), duration=4))
+        for i, (frames, fps) in enumerate([(25, 24), (25, 24), (23, 24), (25, 25)]):
+            clip = tmp_path / f"clip{i}.mp4"
+            color = "white" if i % 2 else "black"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=64x64:r={fps}",
+                "-frames:v", str(frames), "-c:v", "libx264", str(clip),
+            ], check=True, capture_output=True, timeout=30)
+            db.add(Scene(project_id=project_id, order=i + 1, audio_start=i, audio_end=i + 1,
+                         status="done", video_path=str(clip), chain_from_prev=i > 0))
+        db.commit()
+    output = assemble_project(project_id, test_engine)
+    pixels = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", output, "-an", "-vf", "scale=1:1,format=gray",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+    ], timeout=30)
+    assert [pixel > 128 for pixel in pixels] == ([False] * 24 + [True] * 24) * 2
+
+
 @pytest.mark.parametrize("missing_kind", ["no_path", "absent_file", "directory"])
 def test_missing_active_scene_video_stops_assembly_before_encode(
     test_engine, tmp_path, monkeypatch, missing_kind,

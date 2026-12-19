@@ -68,6 +68,7 @@ export default function StudioPage() {
     <>
     {isError && <div role="status" className="flex items-center justify-between gap-3 bg-amber-950 px-4 py-2 text-xs text-amber-200"><span>Connection interrupted. Showing the last saved project; checking again automatically.</span><button onClick={() => refetch()} disabled={isFetching} className="shrink-0 underline disabled:opacity-50">{isFetching ? "Reconnecting…" : "Reconnect now"}</button></div>}
     <FlowStudio
+      key={projectId}
       project={project}
       song={project.songs?.[0]}
       scenes={project.scenes ?? []}

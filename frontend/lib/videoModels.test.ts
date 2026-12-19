@@ -3,7 +3,7 @@ import type { Scene, VideoModel } from "./types";
 import {
   audioUsesFirstFrame, endFrameSupport, usesSongAudio, videoAspects, videoDurations,
   videoProvider, videoProviderRoutes, videoRate, videoResolutions, videoSettingsForScene,
-  videoCapabilities, videoCapabilityRoutes,
+  videoCapabilities, videoCapabilityRoutes, billableVideoSeconds,
 } from "./videoModels";
 
 const wan: VideoModel = {
@@ -82,6 +82,27 @@ describe("route-aware video model settings", () => {
       .toEqual({ audio_sync_enabled: true, resolution: "1080p" });
     expect(videoResolutions(ltx, false)).toEqual(["1080p"]);
     expect(videoAspects(ltx, false)).toEqual(["16:9", "9:16"]);
+  });
+
+  it("keeps Pro's song input separate from its optional ending frame", () => {
+    const pro: VideoModel = {
+      ...ltx, name: "LTX 2.5 Pro", model_id: "lightricks/ltx-2.5/image-to-video/pro",
+      requires_audio_input: false, supports_last_frame: true, max_duration: 10,
+      durations: [6, 8, 10], resolutions: ["720p", "1080p"],
+      audio_durations: [2, 3, 4, 5, 6, 7, 8, 9, 10], audio_pricing: { "1080p": 0.17 },
+      pricing: { "720p": { with_audio: 0.12, without_audio: 0.12 }, "1080p": { with_audio: 0.17, without_audio: 0.17 } },
+    };
+    pro.routes = videoCapabilityRoutes(pro).map(route => ({ ...route, lastFrame: route.mode === "frame" }));
+    expect(videoSettingsForScene(pro, scene({ audio_end: 36, audio_sync_enabled: true })))
+      .toEqual({ audio_sync_enabled: true, resolution: "1080p" });
+    expect(videoSettingsForScene(pro, scene({ audio_end: 36, audio_sync_enabled: false })))
+      .toEqual({ audio_sync_enabled: false, resolution: "720p" });
+    expect(videoDurations(pro, true)).toContain(5);
+    expect(videoDurations(pro, false)).not.toContain(5);
+    expect(videoRate(pro, "1080p", true)! * 6).toBeCloseTo(1.02);
+    expect(videoRate(pro, "720p", true)).toBeUndefined();
+    expect(endFrameSupport(pro, true)).toBe("other-mode");
+    expect(endFrameSupport(pro, false)).toBe("app");
   });
 
   it("uses the selected route's rate when pricing the same 15-second scene", () => {
@@ -167,5 +188,30 @@ describe("route-aware video model settings", () => {
 
   it("handles a missing model without advertising inputs or durations", () => {
     expect(videoCapabilities(undefined)).toMatchObject({ firstFrame: false, imageReferences: false, durations: [] });
+  });
+
+  it("uses the billing minimum for short Director sessions only", () => {
+    expect(billableVideoSeconds(8, { minimumBillableSeconds: 60 })).toBe(60);
+    expect(billableVideoSeconds(75, { minimumBillableSeconds: 60 })).toBe(75);
+    expect(billableVideoSeconds(8, {})).toBe(8);
+  });
+
+  it("preserves both frame inputs and activates the required song when selecting a guided route", () => {
+    const model: VideoModel = {
+      ...wan,
+      requires_audio_input: true,
+      routes: [{
+        ...videoCapabilities(wan, true),
+        firstFrame: true,
+        lastFrame: true,
+        frameAnchoring: "guided",
+        durations: [8, 15],
+      }],
+    };
+    expect(videoSettingsForScene(model, scene({ audio_sync_enabled: false })).audio_sync_enabled).toBe(true);
+    expect(videoCapabilities(model)).toMatchObject({
+      mode: "audio", firstFrame: true, lastFrame: true, frameAnchoring: "guided",
+    });
+    expect(endFrameSupport(model)).toBe("app");
   });
 });

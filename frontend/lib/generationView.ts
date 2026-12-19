@@ -1,8 +1,15 @@
 import type { GenerationJob, ModelsConfig, Project, Scene } from "./types";
 import { textMentionsCharacter } from "../components/studio/cells/generate/shared";
-import { audioUsesFirstFrame, usesSongAudio, videoAspects, videoDurations, videoResolutions } from "./videoModels";
+import { audioUsesFirstFrame, usesSongAudio, videoCapabilities } from "./videoModels";
+import { visualReferenceReadiness, videoVisualReferences } from "./visualReferenceReadiness";
+import { videoPromptReferenceIssue } from "./videoPromptReferences";
 
 export type SceneFilter = "all" | "attention" | "running" | "stills" | "videos" | "complete";
+
+export function singleGenerationForce(scene: Scene, phase: "image" | "video" | "all", requested: boolean, resuming: boolean): boolean {
+  if (resuming && phase !== "image") return false;
+  return requested || (phase !== "image" && scene.status === "done");
+}
 
 export function isSceneBusy(scene: Scene): boolean {
   return !!scene.generation_run_id || ["generating_image", "generating_video"].includes(scene.status);
@@ -14,33 +21,50 @@ export function hasResumableVideoJob(jobs: GenerationJob[]): boolean {
     && job.status === "running" && ["fal", "openrouter", "heygen"].includes(job.provider));
 }
 
+function hasVideoReferences(scene: Scene, project: Project) {
+  const text = [scene.description, scene.image_prompt, scene.video_prompt].join(" ");
+  return videoVisualReferences(scene).length > 0 || project.characters?.some(
+    character => !!character.reference_image_url && textMentionsCharacter(text, character.name));
+}
+
 /** Client hints only; the server preflight remains authoritative before every submission. */
 export function videoReadinessReason(scene: Scene, project: Project, models?: ModelsConfig): string | null {
   if (!models) return "Loading available models…";
   const model = models.video[scene.video_model];
   if (!model) return "Choose an available model in this scene’s video settings.";
   if (model.available === false) return model.unavailable_reason || "This video model is unavailable. Choose another model.";
+  const route = videoCapabilities(model, !!scene.audio_sync_enabled, scene.video_reference_mode);
+  if ((scene.target_end_frame_path || scene.target_end_frame_url) && !route.lastFrame)
+    return "This mode cannot use the saved last frame. Remove the target or choose a compatible mode.";
+  if ((scene.target_end_frame_path || scene.target_end_frame_url) && route.endFrameMaxSeconds && scene.audio_end - scene.audio_start > route.endFrameMaxSeconds)
+    return "Shorten this scene to " + route.endFrameMaxSeconds + "s or remove the last frame.";
+  if (model.routes && !model.routes.some(r => r.mode === route.mode))
+    return "Select an available video input mode before generating.";
+  const promptIssue = videoPromptReferenceIssue(scene, model);
+  if (promptIssue) return promptIssue;
+  const referenceIssue = visualReferenceReadiness(scene, project, model);
+  if (referenceIssue) return referenceIssue;
   if (model.fal_kling_mode && (scene.kling_elements || []).some(e => !e.frontal_asset_id || !e.reference_asset_ids.length)) return "Choose a front view and an additional view for each Kling Element in Settings & inputs.";
   const duration = Math.round(scene.audio_end - scene.audio_start);
   const audioSync = usesSongAudio(model, scene.audio_sync_enabled);
-  if (!videoDurations(model, audioSync).includes(duration)) return `${model.name} cannot render ${duration}s in this mode. Choose a compatible video model or enable song sync.`;
-  if (model.aspects && !videoAspects(model, audioSync).includes(project.aspect_ratio)) return `${model.name} does not support this project's ${project.aspect_ratio} aspect ratio.`;
-  if (model.resolutions && !videoResolutions(model, audioSync).includes(scene.resolution)) return `Choose a supported resolution for ${model.name}.`;
+  if (!route.durations.includes(duration)) return `${model.name} cannot render ${duration}s in this mode. Choose a compatible video model or enable song sync.`;
+  if (route.aspects && !route.aspects.includes(project.aspect_ratio)) return `${model.name} does not support this project's ${project.aspect_ratio} aspect ratio.`;
+  if (route.resolutions && !route.resolutions.includes(scene.resolution)) return `Choose a supported resolution for ${model.name}.`;
   const previous = project.scenes?.find((candidate) => candidate.order === scene.order - 1);
   if (scene.chain_from_prev && previous?.video_timing_stale) return `Regenerate scene #${previous.order} for its new timing before using its final frame.`;
   const hasFrame = scene.chain_from_prev ? !!previous?.extracted_last_frame_url : !!scene.reference_image_url;
-  const text = `${scene.description || ""} ${scene.image_prompt || ""} ${scene.video_prompt || ""}`;
-  const hasCharacter = project.characters?.some((character) => !!character.reference_image_url && textMentionsCharacter(text, character.name));
+  if (scene.chain_from_prev && !hasFrame) return `Generate scene #${scene.order - 1} first to use its final frame.`;
+  const hasReferences = hasVideoReferences(scene, project);
   if (audioSync) {
     if (!project.songs?.some((song) => song.file_url || song.file_path)) return "Add a song file before using audio sync.";
-    if (!audioUsesFirstFrame(model) && hasCharacter) return null;
+    if (!audioUsesFirstFrame(model) && hasReferences) return null;
   } else if (scene.video_reference_mode === "character") {
     if (!model.supports_reference_images) return "Choose a model with character references, or switch to First frame mode.";
     if (scene.chain_from_prev) return "Disconnect this scene from the previous scene to use character references.";
-    return hasCharacter ? null : "Name a character with a saved portrait in this scene’s prompt.";
+    return hasReferences ? null : "Use Add image to attach a video reference, or name a character with a saved portrait in this scene’s prompt.";
   }
-  if (!hasFrame) return scene.chain_from_prev
-    ? `Generate scene #${scene.order - 1} first to use its final frame.`
+  if (!hasFrame) return audioSync && !route.firstFrame
+    ? "Attach a video reference, name a saved portrait, or generate a scene image."
     : "Generate and review the first frame, then generate the video.";
   return null;
 }
@@ -62,6 +86,7 @@ export function generationView(project: Project, models: ModelsConfig | undefine
     const model = models?.video[scene.video_model];
     const audioSync = usesSongAudio(model, scene.audio_sync_enabled);
     const characterOnly = !audioSync && model?.supports_reference_images && scene.video_reference_mode === "character";
+    if (audioSync && !audioUsesFirstFrame(model) && hasVideoReferences(scene, project)) return false;
     return !scene.reference_image_url && !scene.chain_from_prev && !characterOnly
       && !hasResumableVideoJob(jobsByScene.get(scene.id) || []);
   });

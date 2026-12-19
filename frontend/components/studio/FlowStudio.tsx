@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect, useMemo, useRef } from "react";
+import AssistantPicker, { useAssistant } from "@/components/studio/AssistantPicker";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ChevronLeft, Film, Wand2, DollarSign, Pencil, Loader2, Check,
+  ChevronDown, ChevronRight, GitBranch, Wand2, Pencil, Loader2, Check, LockKeyhole, AlertCircle,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Project, Song, Scene, GenerationJob, Character, ProjectCosts } from "@/lib/types";
@@ -14,6 +15,9 @@ import StepPlanCell from "./cells/StepPlanCell";
 import StepGenerateCell from "./cells/StepGenerateCell";
 import StepAssembleCell from "./cells/StepAssembleCell";
 import { isSceneBusy } from "@/lib/generationView";
+import { songPosition, versionHref } from "@/lib/planVersions";
+import { archivedPortraits, hasEarlierPlanMedia } from "@/lib/projectMedia";
+import StudioMark from "./StudioMark";
 import ModelsButton from "./ModelsButton";
 import ProjectDefaults from "./ProjectDefaults";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -31,7 +35,20 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   const router = useRouter();
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const versions = useQuery({
+    queryKey: ["plan-versions", project.plan_version_root_id || project.id],
+    queryFn: () => api.projects.listPlanVersions(project.id),
+    refetchOnWindowFocus: true,
+  });
+  const [planBusy, setPlanBusy] = useState(false);
+  const [newVersionRequest, setNewVersionRequest] = useState(0);
   const [sceneDrafts, setSceneDrafts] = useState(false);
+  const [castDrafts, setCastDrafts] = useState(false);
+  const [songDrafts, setSongDrafts] = useState(false);
+  const [planDrafts, setPlanDrafts] = useState(false);
+  const [defaultDrafts, setDefaultDrafts] = useState(false);
+  const dirty = sceneDrafts || planDrafts || defaultDrafts || castDrafts || songDrafts;
+  const [targetScene, setTargetScene] = useState<{ id: number }>();
 
   // Compute step statuses
   const songStatus: CellStatus = !song
@@ -45,7 +62,7 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   // Characters is independent — define them anytime
   const charactersStatus: CellStatus = characters.length > 0 ? "complete" : "ready";
 
-  const planStatus: CellStatus = songStatus !== "complete"
+  const planStatus: CellStatus = songStatus !== "complete" && !scenes.length
     ? "locked"
     : scenes.length > 0
     ? "complete"
@@ -54,7 +71,7 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   const generateStatus: CellStatus = scenes.length === 0
     ? "locked"
     : (() => {
-        const done = scenes.filter((s) => s.status === "done").length;
+        const done = scenes.filter((s) => s.status === "done" && !s.video_timing_stale).length;
         const running = scenes.some(isSceneBusy);
         const errored = scenes.some((s) => s.status === "error" || !!s.error_message);
         if (running) return "running";
@@ -65,101 +82,131 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
 
   // Partial assembly is valid only for a finished prefix starting at scene 1.
   const orderedScenes = [...scenes].sort((a, b) => a.order - b.order);
-  const hasContiguousOpening = orderedScenes.length > 0 && orderedScenes[0].status === "done";
-  const assembleStatus: CellStatus = hasContiguousOpening ? "ready" : "locked";
+  const overlappingCuts = orderedScenes.some((scene, index) => index > 0 && scene.audio_start < orderedScenes[index - 1].audio_end - 0.001);
+  const hasContiguousOpening = orderedScenes.length > 0 && orderedScenes[0].status === "done" && !orderedScenes[0].video_timing_stale;
+  const assembleStatus: CellStatus = hasContiguousOpening && !overlappingCuts ? "ready" : "locked";
 
-  // Auto-expand the first non-complete step on mount
-  const initialExpand = useMemo(() => {
-    if (songStatus !== "complete") return new Set([1]);
-    if (planStatus !== "complete") return new Set([charactersStatus === "complete" ? 3 : 2]);
-    if (generateStatus !== "complete") return new Set([4]);
-    return new Set([5]);
-  }, []); // intentionally only on mount
-
-  const [expanded, setExpanded] = useState<Set<number>>(initialExpand);
-  const [showEditProject, setShowEditProject] = useState(false);
-  const stepLabels = ["Song", "Characters", "Scene plan", "Generate", "Assemble"];
+  const stepLabels = ["Song", "Characters", "Scene plan", "Generate", "Export"];
   const stepStatuses = [songStatus, charactersStatus, planStatus, generateStatus, assembleStatus];
-  const openStep = (step: number) => {
-    setExpanded(new Set([step]));
-    requestAnimationFrame(() => document.getElementById(`cell-${step}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  const recommendedStep = scenes.length ? (generateStatus === "complete" && assembleStatus !== "locked" ? 5 : 4)
+    : songStatus !== "complete" ? 1 : characters.length ? 3 : 2;
+  const [step, setStep] = useState(() => {
+    if (typeof window === "undefined") return recommendedStep;
+    const requested = Number(new URLSearchParams(window.location.search).get("step"));
+    return Number.isInteger(requested) && requested >= 1 && requested <= 5 ? requested : recommendedStep;
+  });
+  const [showEditProject, setShowEditProject] = useState(false);
+  const active = stepStatuses[step - 1] === "locked" ? recommendedStep : step;
+  const lockedNote = ["", "", "Analyze a song first", "Create a scene plan first",
+    overlappingCuts ? "Resolve overlapping scenes in the plan" : "Finish the first video to export"];
+  const openStep = (next: number) => {
+    if (stepStatuses[next - 1] === "locked") return;
+    setStep(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set("step", String(next));
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+    window.scrollTo({ top: 0 });
   };
-
-  // Auto-expand step when its status flips to "ready" (i.e. it just got unlocked)
-  const previousPlanStatus = useRef(planStatus);
   useEffect(() => {
-    if (previousPlanStatus.current !== "ready" && planStatus === "ready") {
-      setExpanded(new Set([charactersStatus === "complete" ? 3 : 2]));
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const next = active === 1 && songStatus !== "complete" && !scenes.length ? null
+    : active < 5 && stepStatuses[active] !== "locked" ? active + 1 : null;
+  const name = project.plan_version_name || "V1 · Original";
+  const versionOptions = versions.data ?? [{ id: project.id, name, scene_count: scenes.length }];
+  const switchVersion = async (value: string) => {
+    if (planBusy || project.scene_plan_claim) return;
+    if (value === "new") {
+      setNewVersionRequest(count => count + 1);
+      openStep(3);
+      return;
     }
-    previousPlanStatus.current = planStatus;
-  }, [planStatus, charactersStatus]);
-
-  useEffect(() => {
-    if (planStatus === "complete" && generateStatus === "ready" && !expanded.has(4)) {
-      setExpanded(new Set([4]));
-    }
-  }, [planStatus, generateStatus]); // eslint-disable-line
-
+    const id = Number(value);
+    if (id === project.id || !versionOptions.some(v => v.id === id)) return;
+    if (dirty && !await confirm({
+      title: "Switch versions and discard edits?",
+      message: "Unsaved changes in this version will be lost. Saved scenes and renders will stay here.",
+      confirmLabel: "Discard and switch", destructive: true,
+    })) return;
+    router.push(versionHref(id, active, songPosition(window.location.search)));
+  };
   return (
-    <div className="min-h-screen bg-surface text-white">
-      {/* Sticky header */}
-      <header className="sticky top-0 z-40 backdrop-blur bg-surface/85 border-b border-white/5">
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex items-center gap-3">
-          <button
-            onClick={async () => {
-              if (sceneDrafts && !await confirm({ title: "Discard unsaved scene settings?", message: "You have changes in the scene workspace that have not been saved.", confirmLabel: "Discard and leave" })) return;
-              router.push("/projects");
-            }}
-            className="text-zinc-500 hover:text-white p-1 rounded transition-colors"
-            aria-label="Back to projects"
-          >
-            <ChevronLeft className="w-5 h-5" />
+    <div className="min-h-screen bg-surface text-zinc-100">
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-surface-1">
+        <div className="workspace flex min-h-16 flex-wrap items-center gap-2 py-2 lg:flex-nowrap lg:gap-4">
+          <button onClick={async () => {
+            if (dirty && !await confirm({ title: "Discard unsaved changes?", message: "There are edits in this workspace that haven’t been saved.", confirmLabel: "Discard and leave" })) return;
+            router.push("/projects");
+          }} className="flex items-center gap-2 text-sm text-zinc-400 hover:text-white" aria-label="Back to projects">
+            <StudioMark /><span className="hidden sm:inline">Projects</span>
           </button>
-          <Film className="hidden w-4 h-4 text-accent sm:block" />
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h1 className="font-semibold text-sm truncate">{project.name}</h1>
-              <button
-                onClick={() => setShowEditProject(true)}
-                className="text-zinc-600 hover:text-white p-0.5 rounded transition-colors"
-                title="Edit project name, style and aspect ratio"
-              >
-                <Pencil className="w-3 h-3" />
-              </button>
-            </div>
-            <p
-              className="text-[11px] text-zinc-500 truncate"
-              title={project.style || undefined}
-            >
-              {project.style || "no style set"} · {project.aspect_ratio}
-            </p>
+          <ChevronRight className="hidden h-4 w-4 text-zinc-600 sm:block" />
+          <div className="min-w-0 flex-1">
+            <button type="button" onClick={() => setShowEditProject(true)} className="group flex max-w-full items-center gap-2 text-left" title="Edit project name, style and aspect ratio">
+              <span className="truncate text-[15px] font-semibold tracking-tight">{project.name}</span>
+              <Pencil className="h-3 w-3 shrink-0 text-zinc-500 group-hover:text-accent"/>
+            </button>
+            <p className="truncate text-xs text-zinc-400">{project.aspect_ratio}{song?.duration ? " · " + formatDuration(song.duration) : ""}</p>
           </div>
-          <ModelsButton project={project} scenes={scenes} />
-          {costs && costs.total_usd > 0 && (
-            <div
-              className="flex items-center gap-1.5 text-xs bg-green-900/20 border border-green-800/40 text-green-300 px-2.5 py-1 rounded-md font-mono"
-              title={`Recorded cost across ${costs.job_count} jobs`}
-            >
-              <DollarSign className="w-3 h-3" />
-              {fmtCost(costs.total_usd)}
-            </div>
-          )}
+          {versions.isError && !versions.data
+            ? <button className="studio-button order-last basis-full text-amber-300 lg:order-none lg:basis-auto" onClick={() => versions.refetch()}>Versions unavailable · Retry</button>
+            : <label className="relative order-last flex min-w-0 basis-full items-center gap-2 rounded-lg border border-accent/30 bg-accent/5 px-3 py-2 text-xs hover:border-accent/60 focus-within:ring-2 focus-within:ring-accent lg:order-none lg:max-w-[30%] lg:basis-auto"
+                title={planBusy || project.scene_plan_claim ? "Wait for planning to finish" : "Switch scene plan version"}>
+                <GitBranch className="size-3.5 shrink-0 text-accent" />
+                <span className="text-accent">Version</span>
+                <span className="truncate font-semibold">{name}</span>
+                <span className="ml-auto shrink-0 text-zinc-400">{scenes.length} {scenes.length === 1 ? "scene" : "scenes"}</span>
+                {versions.isLoading ? <Loader2 className="size-3.5 shrink-0 animate-spin" /> : <ChevronDown className="size-3.5 shrink-0" />}
+                <select aria-label="Scene plan version" value={project.id} onChange={event => switchVersion(event.target.value)}
+                  disabled={planBusy || !!project.scene_plan_claim || !versions.data}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0">
+                  {versionOptions.map(version => {
+                    const count = version.id === project.id ? scenes.length : version.scene_count;
+                    return <option key={version.id} value={version.id}>{version.name} · {count} {count === 1 ? "scene" : "scenes"}</option>;
+                  })}
+                  {songStatus === "complete" && <option value="new">+ New version…</option>}
+                </select>
+              </label>}
+          {costs && costs.total_usd > 0 && <span className="hidden text-xs text-zinc-400 md:block" title={`Recorded cost across ${costs.job_count} jobs`}>Spent <strong className="ml-1 font-mono font-medium text-zinc-200">{fmtCost(costs.total_usd)}</strong></span>}
+          <div className="flex items-center gap-2"><ModelsButton project={project} scenes={scenes} />
+          <ProjectDefaults project={project} scenes={scenes} onDirtyChange={setDefaultDrafts} preventApply={sceneDrafts || planDrafts} /></div>
+        </div>
+        <div className="border-t border-white/[.06]">
+          <nav aria-label="Project workflow" className="workspace flex items-stretch gap-1 sm:gap-5">
+            {stepLabels.map((label, index) => {
+              const state = stepStatuses[index];
+              const selected = index + 1 === active;
+              return <button key={label} type="button" onClick={() => openStep(index + 1)} disabled={state === "locked"}
+                aria-current={selected ? "step" : undefined} aria-label={label + (state === "locked" ? " · " + lockedNote[index] : "")}
+                title={state === "locked" ? lockedNote[index] : index === 1 ? "Optional recurring characters" : label}
+                className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap border-b-2 py-2 text-[11px] font-medium disabled:opacity-60 sm:flex-none sm:flex-row sm:gap-2 sm:px-2 sm:py-3 sm:text-[13px] ${selected ? "border-accent text-accent" : "border-transparent text-zinc-400 enabled:hover:text-zinc-100"}`}>
+                <span className={`grid h-5 w-5 place-items-center rounded-full text-[11px] ${selected ? "bg-accent text-black" : state === "complete" ? "bg-emerald-400/10 text-emerald-300" : "bg-white/[.06]"}`}>
+                  {state === "running" ? <Loader2 className="h-3 w-3 animate-spin" /> : state === "locked" ? <LockKeyhole className="h-3 w-3"/> : state === "error" ? <AlertCircle className="h-3.5 w-3.5 text-rose-400"/> : state === "complete" && !selected ? <Check className="h-3.5 w-3.5" /> : index + 1}
+                </span>{label}
+                {[songDrafts, castDrafts, planDrafts, sceneDrafts][index] && <span className="sr-only sm:not-sr-only sm:text-[10px] sm:text-amber-300">Unsaved</span>}
+              </button>;
+            })}
+            {next && <button className="my-auto ml-auto hidden items-center gap-2 text-xs font-medium text-zinc-300 hover:text-accent md:flex" onClick={() => openStep(next)}>{active === 2 && !characters.length ? "Skip to" : "Next ·"} {stepLabels[next-1]} <ChevronRight className="h-3.5 w-3.5" /></button>}
+          </nav>
         </div>
       </header>
-
-      {/* Notebook content */}
-      <main className="max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
-        <ProjectDefaults project={project} scenes={scenes} />
-        <nav aria-label="Project workflow" className="grid grid-cols-5 gap-1.5 rounded-xl border border-white/5 bg-surface-2/50 p-2">
-          {stepLabels.map((label, index) => <button key={label} onClick={() => openStep(index + 1)} disabled={stepStatuses[index] === "locked"} className={`rounded-lg px-1 sm:px-3 py-2.5 text-center text-[10px] sm:text-xs transition-colors disabled:opacity-35 ${expanded.has(index + 1) ? "bg-accent/15 text-violet-200" : "text-zinc-400 hover:bg-white/5 hover:text-white"}`}><span className="mr-1.5 text-zinc-500">{index + 1}</span>{label}{stepStatuses[index] === "complete" && <Check className="ml-1 inline h-3 w-3 text-emerald-400" />}</button>)}
-        </nav>
-
+      <main className="workspace pb-12 pt-5">
+        <h1 className="sr-only">{project.name}</h1>
+        {(active === 3 || active === 4) && hasEarlierPlanMedia(scenes) && (
+          <p className="mb-3 rounded-lg border border-white/10 bg-surface-1 px-3 py-2 text-sm text-zinc-300">
+            These shots were restored from an earlier edit. Check the current prompts before regenerating, as some describe different shots.
+          </p>
+        )}
         <Cell
           step={1}
           title="Song"
           subtitle={song ? `${song.title}${song.artist ? " · " + song.artist : ""}` : "Upload an MP3 or generate one"}
           status={songStatus}
-          expanded={expanded.has(1)}
+          expanded={active === 1}
           badge={
             <span className="flex items-center gap-2">
               {song?.status === "ready" && (
@@ -173,7 +220,7 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
             </span>
           }
         >
-          <StepSongCell project={project} song={song} />
+          <StepSongCell project={project} song={song} onDirtyChange={setSongDrafts} />
         </Cell>
 
         <Cell
@@ -181,57 +228,60 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
           title="Characters"
           subtitle={characters.length ? `${characters.length} character${characters.length > 1 ? "s" : ""} defined` : "Define recurring characters for visual consistency"}
           status={charactersStatus}
-          expanded={expanded.has(2)}
+          expanded={active === 2}
           optional
         >
-          <StepCharactersCell project={project} characters={characters} song={song} />
+          <StepCharactersCell project={project} characters={characters} song={song} archive={archivedPortraits(project.id, jobs)} onDirtyChange={setCastDrafts} />
         </Cell>
 
         <Cell
           step={3}
-          title="Scene Plan"
-          subtitle={songStatus !== "complete" ? "Add and analyze your song to unlock scene planning" : scenes.length ? `${scenes.length} scenes mapped to your song` : "Auto-plan or build scenes manually"}
+          title="Scene plan"
+          subtitle={songStatus !== "complete" ? "Add and analyze your song to unlock scene planning" : "Set the pace, then review each shot"}
           status={planStatus}
-          expanded={expanded.has(3)}
+          expanded={active === 3}
           badge={costs && (costs.by_type.llm_plan || costs.by_type.llm_expand) ? (
             <span className="text-[10px] text-green-400/80 font-mono">
               {fmtCost((costs.by_type.llm_plan || 0) + (costs.by_type.llm_expand || 0))}
             </span>
           ) : undefined}
         >
-          <StepPlanCell project={project} song={song} scenes={scenes} />
+          <StepPlanCell externalDrafts={sceneDrafts || defaultDrafts} castDrafts={castDrafts} project={project} song={song} scenes={scenes} onDirtyChange={setPlanDrafts} onOpenScene={id => { setTargetScene({ id }); openStep(4); }}
+            versions={versionOptions} newVersionRequest={newVersionRequest} onBusyChange={setPlanBusy} />
         </Cell>
 
         <Cell
           step={4}
-          title="Generate Scenes"
+          title="Generate"
           subtitle={scenes.length
-            ? `${scenes.filter(s => s.status === "done").length} of ${scenes.length} complete`
+            ? `${scenes.filter(s => s.status === "done" && !s.video_timing_stale).length} of ${scenes.length} complete`
             : "Generate images and videos per scene"}
           status={generateStatus}
-          expanded={expanded.has(4)}
+          expanded={active === 4}
           badge={costs && costs.by_type.video ? (
             <span className="text-[10px] text-green-400/80 font-mono">
               {fmtCost((costs.by_type.video || 0) + (costs.by_type.image || 0))}
             </span>
           ) : undefined}
         >
-          <StepGenerateCell project={project} scenes={scenes} jobs={jobs} costs={costs} onDirtyChange={setSceneDrafts} />
+          <StepGenerateCell active={active === 4} targetScene={targetScene} project={project} scenes={scenes} jobs={jobs} costs={costs} onDirtyChange={setSceneDrafts} />
         </Cell>
 
         <Cell
           step={5}
-          title="Final Assembly"
-          subtitle={hasContiguousOpening ? "Stitch scenes with audio and export the finished video" : "Finish the first scene’s video to unlock a preview export"}
+          title="Export"
+          subtitle={overlappingCuts ? "Overlapping takes can be downloaded individually in Generate Scenes" : hasContiguousOpening ? "Stitch scenes with audio and export the finished video" : "Finish the first scene’s video to unlock a preview export"}
           status={assembleStatus}
-          expanded={expanded.has(5)}
+          expanded={active === 5}
         >
           <StepAssembleCell project={project} scenes={scenes} song={song} costs={costs} />
         </Cell>
 
-        <div className="text-center text-[11px] text-zinc-700 py-8">
-          Your work is saved per scene. Use the workflow above to move between planning, creation and export.
-        </div>
+        {next && <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
+          {active === 1 && !characters.length && planStatus !== "locked" && <button className="studio-button" onClick={() => openStep(3)}>Skip characters</button>}
+          <button className="studio-primary" onClick={() => openStep(next)}>{active === 2 && !characters.length ? "Skip to" : "Continue to"} {stepLabels[next-1]} <ChevronRight className="h-4 w-4" /></button>
+        </div>}
+        {active === 4 && !next && <p className="mt-4 text-right text-xs text-zinc-400">{lockedNote[4]}.</p>}
       </main>
 
       {showEditProject && (
@@ -265,8 +315,9 @@ function ProjectEditModal({
     mutationFn: () => api.projects.update(project.id, form),
     onSuccess: onSaved,
   });
+  const { modelId } = useAssistant(project.id);
   const expandStyle = useMutation({
-    mutationFn: () => api.projects.expandStyle(form.style),
+    mutationFn: () => api.projects.expandStyle(form.style, modelId),
     onSuccess: (r) => setForm((f) => ({ ...f, style: r.expanded })),
   });
 
@@ -300,7 +351,7 @@ function ProjectEditModal({
               <button
                 type="button"
                 onClick={() => expandStyle.mutate()}
-                disabled={expandStyle.isPending || !form.style.trim()}
+                disabled={expandStyle.isPending || !modelId || !form.style.trim()}
                 className="text-[10px] text-accent hover:text-accent-hover flex items-center gap-1 disabled:opacity-40"
                 title="Turn a short style hint into a detailed style guide that gets appended to every render"
               >
@@ -320,7 +371,8 @@ function ProjectEditModal({
             <p className="text-[10px] text-zinc-600 mt-0.5">
               Appended to every image + video render prompt to keep look consistent.
             </p>
-            {expandStyle.error && <InlineError error={expandStyle.error as Error} />}
+            <div className="mt-2"><AssistantPicker projectId={project.id} label="Style assistant" disabled={expandStyle.isPending} /></div>
+              {expandStyle.error && <InlineError error={expandStyle.error as Error} />}
           </div>
           <div>
             <label className="block text-xs text-zinc-400 mb-1">Aspect Ratio</label>
@@ -367,4 +419,9 @@ function fmtCost(usd: number): string {
   if (usd < 0.01) return `<$0.01`;
   if (usd < 1) return `$${usd.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
   return `$${usd.toFixed(2)}`;
+}
+
+function formatDuration(seconds: number) {
+  const value = Math.round(seconds);
+  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
 }

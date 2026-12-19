@@ -1,9 +1,9 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Download, Film, Loader2, Sparkles, DollarSign, AlertCircle, RefreshCw } from "lucide-react";
+import { Download, Film, Loader2, Sparkles, AlertCircle, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
-import { contiguousDoneSequence } from "@/lib/sceneSequence";
+import { assemblyRanges, contiguousDoneSequence } from "@/lib/sceneSequence";
 import type { Project, Scene, Song, ProjectCosts } from "@/lib/types";
 
 export default function StepAssembleCell({
@@ -34,7 +34,9 @@ export default function StepAssembleCell({
   const total = scenes.length;
   // Only count done scenes — those are the ones that actually end up in the
   // assembled output, and the muxed audio is `-shortest`-clipped to match.
-  const totalDuration = doneScenes.reduce((acc, s) => acc + (s.audio_end - s.audio_start), 0);
+  const firstStart = doneScenes[0]?.audio_start ?? 0;
+  const plannedEnd = doneScenes[done - 1]?.audio_end ?? 0;
+  const totalDuration = Math.max(0, Math.min(plannedEnd, song?.duration || plannedEnd) - firstStart);
   const isPartial = done > 0 && done < total;
 
   if (total === 0 || done === 0) {
@@ -61,7 +63,7 @@ export default function StepAssembleCell({
         <div className="bg-amber-900/20 border border-amber-800/40 rounded-lg p-3 flex items-start gap-2 text-amber-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="text-xs leading-snug">
-            <span className="font-medium">Partial assembly:</span> the first {done} of {total} scenes form a continuous finished sequence. The output will include that prefix only, and the song audio will be trimmed to match.
+            This preview includes the first {done} of {total} scenes. The song ends with the last finished clip.
           </div>
         </div>
       )}
@@ -70,38 +72,35 @@ export default function StepAssembleCell({
         <div className="bg-red-900/20 border border-red-800/40 rounded-lg p-3 flex items-start gap-2 text-red-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="text-xs leading-snug">
-            A later scene is complete after an unfinished gap. Finish the missing scene(s) before assembly so ordering and audio timing stay deterministic.
+            A later scene is complete after an unfinished gap. Finish scene {done + 1} before export.
           </div>
         </div>
       )}
 
       <div className="bg-surface-2 rounded-xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
         <div>
-          <div className="text-2xl font-bold text-accent">{isPartial ? `${done}/${total}` : total}</div>
-          <div className="text-[10px] text-zinc-500 uppercase tracking-wide mt-0.5">Scenes</div>
+          <div className="text-lg font-semibold text-accent">{isPartial ? `${done}/${total}` : total}</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Scenes</div>
         </div>
         <div>
           <div className="text-2xl font-bold">{fmt(totalDuration)}</div>
-          <div className="text-[10px] text-zinc-500 uppercase tracking-wide mt-0.5">Length</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Length</div>
         </div>
         <div>
           <div className="text-2xl font-bold">{project.aspect_ratio}</div>
-          <div className="text-[10px] text-zinc-500 uppercase tracking-wide mt-0.5">Aspect</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Aspect</div>
         </div>
         <div>
           <div className="text-2xl font-bold text-green-400">{fmtCost(costs?.total_usd ?? 0)}</div>
-          <div className="text-[10px] text-zinc-500 uppercase tracking-wide mt-0.5">Total Cost</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Project spend</div>
         </div>
       </div>
 
       {/* Detailed cost breakdown */}
       {costs && costs.total_usd > 0 && (
-        <div className="bg-surface-2 rounded-xl p-4">
-          <div className="flex items-center gap-2 mb-3">
-            <DollarSign className="w-3.5 h-3.5 text-green-400" />
-            <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">Cost Breakdown</h3>
-          </div>
-          <div className="space-y-3">
+        <details className="studio-panel px-4 py-3">
+          <summary className="cursor-pointer text-sm font-medium text-zinc-300">Project cost breakdown · {costs.job_count} jobs</summary>
+          <div className="mt-4 space-y-3">
             <CostGroup title="By stage" entries={[
               ["Music generation", costs.by_type.music],
               ["Audio transcription", costs.by_type.transcription],
@@ -112,6 +111,7 @@ export default function StepAssembleCell({
             <CostGroup title="By provider" entries={[
               ["OpenRouter", costs.by_provider.openrouter],
               ["fal.ai", costs.by_provider.fal],
+              ["HeyGen", costs.by_provider.heygen],
               ["Suno", costs.by_provider.suno],
             ]} />
             <div className="pt-2 mt-2 border-t border-white/5 flex justify-between text-sm font-medium">
@@ -119,11 +119,13 @@ export default function StepAssembleCell({
               <span className="text-green-400 font-mono">{fmtCost(costs.total_usd)}</span>
             </div>
           </div>
-        </div>
+        </details>
       )}
 
       {/* Inline player + download (the main result panel) */}
-      {isCompleted && s?.url ? (
+      {status.isError ? <div role="alert" className="text-sm text-amber-300">Could not check the last export. <button className="underline" onClick={()=>status.refetch()}>Check again</button></div>
+        : status.isPending ? <p role="status" className="text-sm text-zinc-400">Checking exports…</p>
+        : isCompleted && s?.url ? (
         <AssembledVideoPanel
           videoUrl={s.url}
           downloadUrl={api.generation.assembleDownloadUrl(project.id)}
@@ -142,7 +144,7 @@ export default function StepAssembleCell({
           className="w-full flex items-center justify-center gap-2 bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-medium py-3 rounded-lg transition-colors"
         >
           <Sparkles className="w-4 h-4" />
-          {hasCompletedAfterGap ? "Complete scene gaps before assembly" : "Assemble Final Video"}
+          {hasCompletedAfterGap ? "Complete scene gaps before assembly" : isPartial ? `Export preview · ${done} of ${total} scenes` : "Export video with original song"}
         </button>
       )}
 
@@ -184,7 +186,7 @@ function AssemblyRunningPanel({ startedAt }: { startedAt?: string | null }) {
         {elapsed > 0 && <span className="text-[10px] font-mono text-zinc-500">{elapsed}s</span>}
       </div>
       <p className="text-[11px] text-zinc-400 leading-relaxed">
-        ffmpeg is concatenating the generated scene clips and muxing the song audio (trimmed to the video length). Typically takes 30–90s for a 3-minute song. This panel will switch to a video player when it's done.
+        Aligning each cut to the song and encoding the video. The player will appear here when the export is ready.
       </p>
       <div className="h-1 bg-surface-3 rounded-full overflow-hidden">
         <div className="h-full bg-accent animate-pulse" style={{ width: "70%" }} />
@@ -337,16 +339,8 @@ function SceneStrip({ scenes, currentTime, duration, onSeek, onScrubStart, onScr
   const [pressed, setPressed] = useState(false);
   const [hoverX, setHoverX] = useState<number | null>(null);
 
-  // Sum of planned audio durations (what scenes were authored against).
-  // Assembly is a straight concat — no per-clip trimming — so video duration
-  // ≈ sum of clip durations and the scale factor (was duration/audioTotal)
-  // collapses to ~1. We still use the loaded video.duration when available
-  // because individual clips can be ±a few hundred ms off from their planned
-  // audio_end - audio_start, and the player gives us the real total.
-  const audioTotal = scenes.reduce((acc, s) => acc + (s.audio_end - s.audio_start), 0);
-  const playbackTotal = duration > 0 ? duration : audioTotal;
-  const scale = audioTotal > 0 ? playbackTotal / audioTotal : 1;
-  const baseAudioStart = scenes[0]?.audio_start ?? 0;
+  const ranges = assemblyRanges(scenes, duration);
+  const playbackTotal = ranges[ranges.length - 1]?.end ?? 0;
 
   const playheadPct = playbackTotal > 0
     ? Math.min(100, Math.max(0, (currentTime / playbackTotal) * 100))
@@ -412,7 +406,7 @@ function SceneStrip({ scenes, currentTime, duration, onSeek, onScrubStart, onScr
     onSeek(Math.max(0, Math.min(playbackTotal, currentTime + delta * 0.01)));
   };
 
-  if (!scenes.length || audioTotal <= 0) return null;
+  if (playbackTotal <= 0) return null;
 
   // Hover decoration (time + scene name at hover position).
   const stripWidth = stripRef.current?.getBoundingClientRect().width ?? 0;
@@ -421,11 +415,7 @@ function SceneStrip({ scenes, currentTime, duration, onSeek, onScrubStart, onScr
     : null;
   const hoverTime = hoverPct !== null ? hoverPct * playbackTotal : null;
   const hoverScene = hoverTime !== null
-    ? scenes.find((s) => {
-        const start = (s.audio_start - baseAudioStart) * scale;
-        const end = start + (s.audio_end - s.audio_start) * scale;
-        return hoverTime >= start && hoverTime < end;
-      })
+    ? ranges.find(({ start, end }) => hoverTime >= start && hoverTime < end)?.scene
     : null;
 
   return (
@@ -452,12 +442,9 @@ function SceneStrip({ scenes, currentTime, duration, onSeek, onScrubStart, onScr
           {/* Scene blocks — visual / orientation only; the whole strip is
               the scrubber, so blocks don't intercept clicks. */}
           <div className="absolute inset-0 flex pointer-events-none">
-            {scenes.map((scene, i) => {
-              const sceneAudioDur = scene.audio_end - scene.audio_start;
-              const widthPct = (sceneAudioDur / audioTotal) * 100;
-              const sceneVideoStart = (scene.audio_start - baseAudioStart) * scale;
-              const sceneVideoEnd = sceneVideoStart + sceneAudioDur * scale;
-              const isActive = currentTime >= sceneVideoStart && currentTime < sceneVideoEnd;
+            {ranges.map(({ scene, start, end }, i) => {
+              const widthPct = ((end - start) / playbackTotal) * 100;
+              const isActive = currentTime >= start && currentTime < end;
               return (
                 <div
                   key={scene.id}
@@ -513,8 +500,8 @@ function SceneStrip({ scenes, currentTime, duration, onSeek, onScrubStart, onScr
             }}
           >
             <span className="font-mono text-white">{fmt(hoverTime)}</span>
-            {hoverScene && (
-              <span className="text-zinc-400 ml-2">scene {hoverScene.order + 1}</span>
+              {hoverScene && (
+                <span className="text-zinc-400 ml-2">scene {hoverScene.order}</span>
             )}
           </div>
         )}
@@ -544,7 +531,7 @@ function CostGroup({ title, entries }: {
   if (!filtered.length) return null;
   return (
     <div>
-      <p className="text-[10px] text-zinc-500 uppercase tracking-wide mb-1.5">{title}</p>
+      <p className="text-[10px] text-zinc-400 uppercase tracking-wide mb-1.5">{title}</p>
       <div className="space-y-1">
         {filtered.map(([label, value]) => (
           <div key={label} className="flex justify-between text-xs">

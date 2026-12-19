@@ -34,6 +34,7 @@ class GenerateMusicRequest(BaseModel):
     lyrics: str = ""
     instrumental: bool = False
     source: str = "suno"
+    llm_model: str | None = None
 
 
 def _song_payload(song: Song) -> dict:
@@ -93,6 +94,7 @@ async def upload_song(
     file: UploadFile = File(...),
     artist: str = "",
     db: Session = Depends(get_session),
+    llm_model: str | None = None,
 ):
     project = db.get(Project, project_id)
     if not project:
@@ -133,7 +135,7 @@ async def upload_song(
         ) from exc
     db.refresh(song)
 
-    background_tasks.add_task(_analyze_song_bg, song.id)
+    background_tasks.add_task(_analyze_song_bg, song.id, llm_model)
     return _song_payload(song)
 
 
@@ -193,6 +195,7 @@ async def retry_song_analysis(
     song_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_session),
+    llm_model: str | None = None,
 ):
     song = db.get(Song, song_id)
     if not song:
@@ -211,10 +214,10 @@ async def retry_song_analysis(
     song.error_message = None
     db.add(song); db.commit()
     if has_file:
-        background_tasks.add_task(_analyze_song_bg, song.id)
+        background_tasks.add_task(_analyze_song_bg, song.id, llm_model)
         message = "Song analysis queued"
     else:
-        background_tasks.add_task(_generate_and_analyze_bg, song.id, None)
+        background_tasks.add_task(_generate_and_analyze_bg, song.id, None, llm_model)
         message = "Song generation resume queued"
     return {
         "message": message,
@@ -251,7 +254,7 @@ def delete_song(song_id: int, db: Session = Depends(get_session)):
 # Background tasks
 # ---------------------------------------------------------------------------
 
-async def _analyze_song_bg(song_id: int):
+async def _analyze_song_bg(song_id: int, llm_model: str | None = None):
     from app.services.audio_analysis import analyze_song
     with Session(engine) as db:
         song = db.get(Song, song_id)
@@ -292,7 +295,7 @@ async def _analyze_song_bg(song_id: int):
                 try:
                     from app.services.scene_planner import analyze_song_theme
                     from app.services import openrouter
-                    theme = await analyze_song_theme(song.title, song.artist or "", song.lyrics)
+                    theme = await analyze_song_theme(song.title, song.artist or "", song.lyrics, llm_model=llm_model)
                     song.theme_analysis = json.dumps(theme, ensure_ascii=False)
                     tcost, tdetail = pricing.theme_analysis_cost()
                     tcost, tdetail, external_id, request_json = openrouter.consume_chat_billing(
@@ -336,6 +339,7 @@ async def _analyze_song_bg(song_id: int):
 async def _generate_and_analyze_bg(
     song_id: int,
     req: GenerateMusicRequest | None,
+    llm_model: str | None = None,
 ):
     from app.services import openrouter, suno
     with Session(engine) as db:
@@ -411,7 +415,7 @@ async def _generate_and_analyze_bg(
 
             # Reuse the same analysis pipeline as uploads so generated songs
             # also get transcription cost attribution and theme analysis.
-            await _analyze_song_bg(song_id)
+            await _analyze_song_bg(song_id, req.llm_model if req else llm_model)
             return
 
         except suno.RemoteJobPendingError as e:
@@ -438,6 +442,14 @@ async def _generate_and_analyze_bg(
         except Exception as e:
             if destination and song.file_path != destination:
                 remove_storage_file(destination)
+            if job and job.status == "completed" and song.file_path and os.path.isfile(song.file_path):
+                # The paid music task and its downloaded file are already committed.
+                # Retrying the writing assistant must only repeat local song analysis.
+                song.status = "error"
+                song.error_message = f"Song saved. Retry analysis. {str(e)[:400]}"
+                db.add(song)
+                db.commit()
+                return
             if job:
                 if job.external_id:
                     job.status = "running"

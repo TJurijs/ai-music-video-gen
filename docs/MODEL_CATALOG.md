@@ -1,5 +1,7 @@
 # Model catalog review — 2026-09-25
 
+For current video inputs, modes and provider changes, see the [18 December 2026 video review](VIDEO_MODELS_2026_12.md). The sections below document earlier versions.
+
 ## fal Kling routes — 20 October 2026
 
 Four distinct catalog keys keep existing OpenRouter choices and history intact:
@@ -61,20 +63,21 @@ Both routes offer 480p / 720p / 1080p; fal prices are $0.05 / $0.10 / $0.20 per 
 
 Sources: [fal Wan 3 request schema](https://fal.ai/models/alibaba/wan-3.0/reference-to-video/api), [fal pricing](https://fal.ai/models/alibaba/wan-3.0/reference-to-video), [Alibaba input constraints](https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference).
 
-## Song-driven fal routes checked 24 September 2026
+## Song-driven fal routes
 
 The public fal endpoint schemas and pricing pages were checked without authenticated provider calls. **No live video generation was submitted.** The integration is covered by offline HTTP contract tests, real local ffmpeg timing checks, and saved-job recovery tests; singing quality and provider availability have not been live-tested in this review.
 
-| App model and route | Accepted app output | Audio / frame behavior | Estimated 15s cost |
+| App model and route | Accepted app output | Audio / frame behavior | Estimated 10s cost |
 | --- | --- | --- | --- |
-| Wan 2.7 song sync — `fal-ai/wan/v2.7/image-to-video` | 2–15s, 720p / 1080p | WAV driving audio plus exact first frame; character appearance comes from that frame | $1.50 / $2.25 |
-| LTX 2.5 Fast — `lightricks/ltx-2.5/audio-to-video/fast` | 2–20s, **1080p only**, 16:9 / 9:16 | Audio is required and determines length; scene still/chained frame supplied as `image_url` | $1.95 |
+| Wan 2.7 song sync — `fal-ai/wan/v2.7/image-to-video` | 2–15s, 720p / 1080p | WAV driving audio plus the opening frame | $1.00 / $1.50 |
+| LTX 2.5 Fast — `lightricks/ltx-2.5/audio-to-video/fast` | 2–20s, **1080p only**, 16:9 / 9:16 | Song required. Use a scene still or the preceding clip’s final frame. | $1.30 |
+| LTX 2.5 Pro — `lightricks/ltx-2.5/audio-to-video/pro` | 2–10s, **1080p only**, 16:9 / 9:16 | Choose **Song + first frame** for a song excerpt, still and motion prompt. | $1.70 |
 
-Wan's OpenRouter route remains 2–10s. Its fal song-sync route has its own 2–15s limit, so selecting a 15s Wan scene requires song sync. LTX is fal-only and always requires the song; it has no fabricated OpenRouter fallback. Unsupported resolutions or aspects are rejected before upload/submission.
+Wan's OpenRouter route remains 2–10s. Its fal song-sync route has its own 2–15s limit, so selecting a 15s Wan scene requires song sync. Both LTX models use fal. With song input off, Pro uses image-to-video at 720p or 1080p for 6, 8 or 10 seconds and accepts an optional last frame.
 
-The **top-level LTX audio-to-video schema** accepts `audio_url`, optional `image_url`, `prompt`, `guidance_scale`, and `aspect_ratio`. It does **not** accept `duration`, `resolution`, `fps`, `generate_audio`, separate character references or `end_image_url`. The same API page contains other I2V/T2V schemas with these fields; they are not the A2V contract. The app sends only the A2V fields and uses the page's fixed 1080p rate of $0.13 per input-audio second. Wan's rate is $0.10/s at 720p or $0.15/s at 1080p; its prompt limit is 5,000 characters and first-frame limit is 20 MB.
+LTX audio-to-video sends `audio_url`, `image_url`, `prompt` and `aspect_ratio`. The song excerpt sets the duration. Both modes require the cast to be visible in the opening frame and omit separate portrait and closing-frame inputs. Fast costs $0.13 per input-audio second and [Pro costs $0.17](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/pro). The [Pro audio schema](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/pro/api) caps audio at ten seconds.
 
-Both routes receive a PCM WAV sliced to the full chosen scene duration. A final scene extending beyond the song is padded with silence, preserving the 15s scene plan without changing the existing song samples. Seedance's 150ms audio safety margin does not apply to these routes. Small frame-grid differences in returned video are conformed to the planned length; materially mismatched lengths cannot replace the active clip. Saved fal jobs keep their endpoint, queue URLs, duration, route and estimate, so recovery retrieves the original request instead of billing another render. Scene chaining passes the prior rendered last frame as the next first frame. Target end frames and separate portrait slots are not sent by either app audio route.
+These routes receive a PCM WAV sliced to the full scene duration. A final scene extending beyond the song is padded with silence. Small variations in frame count are corrected to the planned length. Saved fal jobs keep their endpoint, queue URLs, duration, route and estimate so recovery retrieves the original request. Scene chaining passes the prior rendered last frame as the next first frame.
 
 Sources: [Wan API schema](https://fal.ai/models/fal-ai/wan/v2.7/image-to-video/api), [Wan pricing](https://fal.ai/models/fal-ai/wan/v2.7/image-to-video), [LTX Fast A2V schema](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/fast/api), [LTX Fast A2V pricing](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/fast).
 

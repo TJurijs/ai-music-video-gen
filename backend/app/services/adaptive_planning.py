@@ -5,7 +5,7 @@ import math
 
 from app.services import openrouter
 from app.services.llm_json import parse_llm_json
-from app.services.scene_planner import DIRECTOR_RULES, PromptValidationError
+from app.services.scene_planner import DIRECTOR_RULES, PromptValidationError, planning_contract
 
 
 def song_signature(song):
@@ -66,7 +66,7 @@ async def plan_adaptive_opening(*, song, project, characters, brief, preferred_l
                  "bpm": song.bpm, "key": song.key, "lyrics": song.lyrics,
                  "words": parsed(song.transcription_json, []), "sections": parsed(song.sections_json, []),
                  "beats": parsed(song.beats_json, []), "analysis_supporting_only": parsed(song.theme_analysis, {})},
-        "connected_video_mode": route, "preferred_scene_length": preferred_length,
+        "connected_video_mode": planning_contract(route), "preferred_scene_length": preferred_length,
     }
     prompt = (
         "Choose a coherent FULL-SONG timing outline and expand only its opening batch in ONE response. "
@@ -84,7 +84,7 @@ async def plan_adaptive_opening(*, song, project, characters, brief, preferred_l
         "Do not promise mouth synchronization when audioReference is false. References do not grant pixel-perfect joins.\n\n"
         + json.dumps(context, ensure_ascii=False)
         + '\n\nReturn JSON {"timeline":[{"duration":8,"beat":"one concise visible story beat"},...],'
-        + f'"scenes":[{{"order":1,"description":"...","image_prompt":"...","video_prompt":"..."}},...]}}. '
+        + '"scenes":[{"order":1,"description":"...","image_prompt":"...","video_prompt":"..."},...]}. '
         + f"timeline covers the whole song. scenes contains exactly the first {batch_size} scenes, or all scenes if fewer. "
         "Use the chosen durations and timeline beats in those prompts. image_prompt describes its opening; "
         "video_prompt describes one shot's motion. Keep prompts concise. Do not expand the remaining scenes yet."

@@ -1,7 +1,9 @@
 "use client";
+import AssistantPicker, { useAssistant } from "@/components/studio/AssistantPicker";
 import { useMutation } from "@tanstack/react-query";
 import { Loader2, Image as ImageIcon, AlertCircle, Check, Square, Wand2, X } from "lucide-react";
 import { useState } from "react";
+import { recoveryHint } from "@/lib/recoveryHint";
 import { api } from "@/lib/api";
 import type { Scene } from "@/lib/types";
 
@@ -35,21 +37,12 @@ export function SceneErrorBanner({
   // (Seedance/Veo/Kling). Default to video if no clear signal.
   const isImageFilter = /image model|image content filter|image prompt/i.test(err);
   const which = isImageFilter ? "image" : "video";
-  const recovery = /duration differs from the scene plan/i.test(err)
-    ? "The provider returned a clip with the wrong length. Small shortfalls can be recovered by holding the final frame; larger gaps need a different render. Your planned scene length is preserved."
-    : /429|rate.limit|too many requests|capacity/i.test(err)
-    ? "The provider is busy. Wait before trying again; repeated submissions can delay recovery."
-    : /credit|balance|payment|402|billing/i.test(err)
-      ? "Check the provider account’s credits before submitting this scene again."
-      : /timeout|timed out|connection|interrupted|poll|download/i.test(err)
-        ? "The provider may still be processing this render. Use Resume video when available to check the existing job."
-        : /model|duration|resolution|reference|previous scene/i.test(err)
-          ? "Review this scene’s model and references. Choose the model, length and quality in the scene’s video settings."
-          : "Review the details below and adjust this scene before trying again. Saved variants remain available.";
+  const recovery = recoveryHint(err);
 
+  const { modelId } = useAssistant(scene.project_id);
   const soften = useMutation({
     mutationFn: (field: "video_prompt" | "image_prompt") =>
-      api.scenes.softenPrompt(scene.id, field),
+      api.scenes.softenPrompt(scene.id, field, modelId),
     onSuccess: onSoftened,
   });
   const softenErr = soften.error instanceof Error ? soften.error.message : null;
@@ -107,13 +100,14 @@ export function SceneErrorBanner({
           <p>
             The provider rejected the <span className="font-medium">{which} prompt</span>. Review the content and references. You can revise the prompt with AI before another attempt.
           </p>
-          <div className="flex gap-2">
+          <AssistantPicker projectId={scene.project_id} disabled={soften.isPending} />
+          <div className="flex flex-wrap gap-2">
             {/* Primary action: soften the SIDE that actually failed.
                 Show the other as a secondary option since sometimes both
                 prompts share the same triggering phrase. */}
             <button
               onClick={() => soften.mutate(`${which}_prompt` as "video_prompt" | "image_prompt")}
-              disabled={soften.isPending}
+              disabled={!modelId || soften.isPending}
               className="text-[10px] px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/40 text-amber-100 border border-amber-500/40 rounded flex items-center gap-1 disabled:opacity-50"
               title={`Use the LLM to rewrite ${which}_prompt without filter triggers`}
             >
@@ -122,7 +116,7 @@ export function SceneErrorBanner({
             </button>
             <button
               onClick={() => soften.mutate(which === "video" ? "image_prompt" : "video_prompt")}
-              disabled={soften.isPending}
+              disabled={!modelId || soften.isPending}
               className="text-[10px] px-2 py-0.5 bg-amber-500/10 hover:bg-amber-500/25 text-amber-200/70 border border-amber-500/25 rounded flex items-center gap-1 disabled:opacity-50"
               title="Soften the other prompt too — useful when both share the triggering phrase"
             >

@@ -4,9 +4,9 @@ Uses raw subprocess calls instead of ffmpeg-python for reliability — the
 latter mishandles multi-input stream mapping for the audio mux step on
 some Windows builds and was producing 1-frame outputs.
 
-Scenes are independent shots joined by hard cuts — straight concat, no
-inpoint/outpoint trim, no fades. Total assembled video duration ≈ sum of
-clip durations, capped at the song length by `-shortest`.
+Each cut lands on its planned song boundary. Preserve the opening frame
+and playback speed, trimming or holding only the tail of each clip.
+The song caps the final duration via `-shortest`.
 
 Concat path: ffmpeg's concat FILTER (not the demuxer). Different video
 models render at different resolutions / fps / SAR / pixel formats —
@@ -88,9 +88,8 @@ def _pick_common_dims(
     Strategy: take the MINIMUM width and MINIMUM height across all clips.
     That's the "lowest common quality" — every clip scales down or stays
     the same; nothing has to upscale (which would look worse than the
-    sharpest clip's native quality anyway). fps gets forced to 24 since
-    every video model in this codebase renders at 24fps natively; this
-    just makes the timebase explicit so concat-filter doesn't drift.
+    sharpest clip's native quality anyway). Normalize mixed frame rates
+    to one 24 fps timeline before measuring the cuts.
 
     Returns (target_w, target_h, target_fps). Both dimensions are rounded
     DOWN to the nearest even number — libx264 + yuv420p requires even
@@ -101,6 +100,18 @@ def _pick_common_dims(
     target_w -= target_w % 2
     target_h -= target_h % 2
     return (target_w, target_h, 24)
+
+
+def _scene_frame_counts(scenes: list[Scene], fps: int) -> list[int]:
+    """Round absolute cut positions once so fractional frames never accumulate."""
+    origin = scenes[0].audio_start
+    cuts = [round((scene.audio_start - origin) * fps) for scene in scenes]
+    cuts.append(round((scenes[-1].audio_end - origin) * fps))
+    counts = [end - start for start, end in zip(cuts, cuts[1:])]
+    for scene, count in zip(scenes, counts):
+        if count <= 0:
+            raise RuntimeError(f"Scene {scene.order} needs at least one frame on the song timeline.")
+    return counts
 
 
 def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
@@ -193,12 +204,7 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
     # Build the ffmpeg command:
     #   -i <clip1> -i <clip2> ... -filter_complex "<per-clip normalize>;<concat>" -map "[out]" ...
     #
-    # Each clip gets a filter chain:
-    #   [N:v]setpts=PTS-STARTPTS,scale=W:H:force_original_aspect_ratio=decrease,pad=W:H:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24,format=yuv420p[vN]
-    #
-    #   - setpts resets every input to zero, as required by the concat filter.
-    #     Preserve all frames, including chained anchors: removing one frame
-    #     per chain shortens the planned scene and accumulates song-sync drift.
+    #   - setpts resets each input to zero, preserving chained opening frames.
     #   - scale + pad with force_original_aspect_ratio=decrease: fit each
     #     clip into the target box preserving its native aspect. If a clip's
     #     aspect doesn't match the target, padding adds black bars instead
@@ -208,27 +214,27 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
     #     non-square SAR (e.g. 1:1 from 1080×1080 but encoded as 1920×1080
     #     with SAR 9:16). Normalizing here prevents the concat filter from
     #     refusing to mix inputs with different SARs.
-    #   - fps=24: standardize timebase. All our video models render 24fps
-    #     natively but vary in how they EXPOSE the timestamps (some emit
-    #     30/1.001, some 24/1, some 25/1). Forcing 24 makes everything
-    #     comparable.
-    #   - format=yuv420p: standard pixel format for h264 + browser playback.
+    #   - Count frames after fps conversion. Some providers include a frame
+    #     at the next cut (e.g. 145 frames for 6s at 24 fps). Trim the excess
+    #     or clone a short clip's final frame until its planned cut.
     inputs: list[str] = []
     filter_parts: list[str] = []
-    for i, path in enumerate(clips):
+    frame_counts = _scene_frame_counts(done_scenes, target_fps)
+    for i, (path, count) in enumerate(zip(clips, frame_counts)):
         inputs.extend(["-i", path])
         chain = (
             f"[{i}:v]setpts=PTS-STARTPTS,"
             + f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
             + f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
-            + f"setsar=1,fps={target_fps},format=yuv420p"
+            + f"setsar=1,fps={target_fps},format=yuv420p,"
+            + f"tpad=stop_mode=clone:stop={count},trim=end_frame={count}"
             + f"[v{i}]"
         )
         filter_parts.append(chain)
     concat_inputs = "".join(f"[v{i}]" for i in range(len(clips)))
     filter_complex = (
         ";".join(filter_parts)
-        + f";{concat_inputs}concat=n={len(clips)}:v=1:a=0[out]"
+        + f";{concat_inputs}concat=n={len(clips)}:v=1:a=0,fps={target_fps}[out]"
     )
 
     safe_name = "".join(c if c.isalnum() or c in " -_" else "_" for c in project.name)
@@ -248,6 +254,7 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
         _run_ffmpeg([
             "ffmpeg", "-y", "-v", "warning",
             *inputs,
+            *(["-ss", str(done_scenes[0].audio_start)] if done_scenes[0].audio_start > 0 else []),
             "-i", song.file_path,
             "-filter_complex", filter_complex,
             "-map", "[out]",

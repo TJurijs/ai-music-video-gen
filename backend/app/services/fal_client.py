@@ -2,7 +2,7 @@
   1) fal-ai/whisper (word-level lyric transcription, audio_analysis.py)
   2) Seedance reference-to-video for the audio-sync route (per-scene opt-in
      when scene.audio_sync_enabled and the video model has supports_audio_input).
-  3) Wan 2.7 and LTX 2.5 Fast audio-driven first-frame video.
+  3) Wan 2.7 and LTX 2.5 Fast/Pro audio-driven first-frame video.
 
 The Seedance R2V endpoint accepts character reference images + an audio
 clip + a text prompt and renders video where the character "performs" the
@@ -371,7 +371,7 @@ async def submit_seedance_audio_video(
         # duration goes as a numeric string per fal's docs (their default
         # "auto" is also a string, so the field is string-typed).
         "duration": str(duration),
-        "resolution": resolution,
+        "resolution": resolution.lower(),
         "aspect_ratio": aspect_ratio,
         # We provide audio explicitly — don't let the model add MORE audio
         # on top. The song's audio is muxed verbatim at assembly time.
@@ -386,6 +386,92 @@ async def submit_seedance_audio_video(
     return await submit(fal_model_id, payload)
 
 
+async def submit_seedance_25_audio_video(
+    fal_model_id: str,
+    prompt: str,
+    image_url: str,
+    audio_url: str,
+    duration: int,
+    resolution: str = "720p",
+    aspect_ratio: str = "16:9",
+    end_image_url: str | None = None,
+) -> dict:
+    """Use Seedance 2.x multimodal references to guide the scene and vocals."""
+    if type(duration) is not int or not 4 <= duration <= 30:
+        raise ValueError("Seedance on fal requires an integer duration from 4 to 30 seconds.")
+    resolution = resolution.lower()
+    resolutions = (("720p", "1080p", "4k") if "seedance-2.6/" in fal_model_id
+                   else ("480p", "720p") if "/flash/" in fal_model_id
+                   else ("480p", "720p", "1080p", "4k"))
+    if resolution not in resolutions:
+        raise ValueError(f"{fal_model_id} requires one of {', '.join(resolutions)}.")
+    if aspect_ratio not in ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"):
+        raise ValueError("Seedance on fal does not support this aspect ratio.")
+    if not image_url or not audio_url:
+        raise ValueError("Seedance song reference requires an opening image and a song clip.")
+
+    image_urls = [image_url]
+    guidance = "@Image1 defines the opening frame, camera, positions and appearance. "
+    if end_image_url:
+        image_urls.append(end_image_url)
+        guidance += "@Image2 defines the closing frame and the state the shot should reach. "
+    guidance += "Use @Audio1 to time any singing described in the scene."
+    return await submit(fal_model_id, {
+        "prompt": f"{guidance}\n\n{prompt}",
+        "task": "reference",
+        "image_urls": image_urls,
+        "audio_urls": [audio_url],
+        "duration": str(duration),
+        "resolution": resolution,
+        "aspect_ratio": aspect_ratio,
+        # This model jointly generates audio and motion. The original song is
+        # used in assembly regardless of the generated audio track.
+        "generate_audio": True,
+    })
+
+
+async def submit_h3_lip_sync(fal_model_id: str, image_url: str, audio_url: str, resolution: str) -> dict:
+    """The song determines the duration. This endpoint accepts no motion prompt."""
+    if not image_url or not audio_url or resolution.upper() not in ("480P", "768P", "1080P", "2K"):
+        raise ValueError("H3 Max Lip Sync requires a still, audio and a supported resolution.")
+    return await submit(fal_model_id, {
+        "image_url": image_url, "audio_url": audio_url, "resolution": resolution.upper(),
+        "enable_transcription": False, "enable_safety_checker": True,
+    })
+
+
+async def submit_h3_max_video(
+    fal_model_id: str,
+    prompt: str,
+    image_url: str,
+    audio_url: str,
+    duration: float,
+    resolution: str = "1080p",
+    end_image_url: str | None = None,
+) -> dict:
+    """Submit H3 Max I2V with a song segment and optional ending image."""
+    if not 2 <= duration <= 15:
+        raise ValueError("H3 Max song input supports durations from 2 to 15 seconds.")
+    provider_resolution = resolution.upper()
+    if provider_resolution not in ("480P", "768P", "1080P"):
+        raise ValueError("H3 Max on fal requires 480p, 768p or 1080p.")
+    if not image_url or not audio_url:
+        raise ValueError("H3 Max song input requires an opening image and a song clip.")
+
+    payload = {
+        "prompt": prompt,
+        "image_url": image_url,
+        "target_audio_url": audio_url,
+        "duration": duration,
+        "resolution": provider_resolution,
+        "prompt_expansion_mode": "disabled",
+        "enable_safety_checker": True,
+    }
+    if end_image_url:
+        payload["end_image_url"] = end_image_url
+    return await submit(fal_model_id, payload)
+
+
 async def submit_wan_audio_video(
     fal_model_id: str,
     prompt: str,
@@ -393,20 +479,23 @@ async def submit_wan_audio_video(
     audio_url: str,
     duration: int,
     resolution: str = "720p",
+    end_image_url: str | None = None,
 ) -> dict:
-    """Submit Wan 2.7 I2V with an exact first frame and driving audio."""
+    """Submit Wan 2.7 I2V with driving audio and optional last frame."""
     payload = {
         "prompt": prompt,
         "image_url": image_url,
         "audio_url": audio_url,
         "duration": duration,
         "resolution": resolution,
-        "enable_prompt_expansion": True,
+        "enable_prompt_expansion": not end_image_url,
         "enable_safety_checker": True,
     }
+    if end_image_url:
+        payload["end_image_url"] = end_image_url
     log_provider(
         f"[fal wan i2v audio] submit model={fal_model_id} duration={duration}s "
-        f"resolution={resolution} image_url=yes audio_url=yes "
+        f"resolution={resolution} image_url=yes audio_url=yes end_image_url={bool(end_image_url)} "
         f"prompt[:120]={prompt[:120]!r}"
     )
     return await submit(fal_model_id, payload)
@@ -421,33 +510,37 @@ async def submit_wan_reference_audio_video(
     resolution: str = "720p",
     aspect_ratio: str = "16:9",
 ) -> dict:
-    """Wan 3 R2V: reference media, without first-frame conditioning.
-
-    Audio length is validated from the local WAV before uploading. The
-    Keep the documented audiovisual output default; reference-audio input
-    is separate and assembly still uses the original song.
-    """
-    if not 1 <= len(image_urls) <= 10:
-        raise ValueError("Wan 3.0 accepts 1–10 reference images in this app.")
-    if not 1 <= len(audio_urls) <= 5:
-        raise ValueError("Wan 3.0 accepts 1–5 audio references totaling at most 15 seconds.")
-    if type(duration) is not int or not 2 <= duration <= 15:
-        raise ValueError("Wan 3.0 song reference requires an integer scene length from 2 to 15 seconds.")
-    if resolution not in ("480p", "720p", "1080p"):
-        raise ValueError("Wan 3.0 song reference requires 480p, 720p or 1080p.")
-    if aspect_ratio not in ("16:9", "4:3", "1:1", "3:4", "9:16"):
-        raise ValueError("Wan 3.0 song reference does not support this aspect ratio.")
-    return await submit(fal_model_id, {
+    """Wan 3 / HappyWan. The rendered clip still uses the original song at assembly."""
+    from app.config import VIDEO_MODELS, video_durations
+    from app.services.video_capabilities import WAN_REFERENCE_LIMIT
+    model = next((cfg for cfg in VIDEO_MODELS.values()
+                  if cfg.get("fal_r2v_model_id") == fal_model_id and cfg.get("audio_input_mode") == "wan_r2v"), None)
+    if not model:
+        raise ValueError("Unknown Wan reference endpoint.")
+    maximum = model.get("max_reference_images", WAN_REFERENCE_LIMIT)
+    if not 1 <= len(image_urls) <= maximum:
+        raise ValueError(f"{model['name']} accepts 1–{maximum} reference images in this app.")
+    if len(audio_urls) != 1:
+        raise ValueError("Send one song excerpt for this scene.")
+    if type(duration) is not int or duration not in video_durations(model, True):
+        raise ValueError(f"{model['name']} requires a supported whole-second duration.")
+    if resolution not in model["audio_resolutions"]:
+        raise ValueError(f"{model['name']} song reference does not support this resolution.")
+    if aspect_ratio not in (model.get("audio_aspects") or model["aspects"]):
+        raise ValueError(f"{model['name']} song reference does not support this aspect ratio.")
+    payload = {
         "prompt": prompt,
         "reference_image_urls": image_urls,
         "reference_audio_urls": audio_urls,
         "duration": duration,
-        "resolution": resolution,
+        "resolution": resolution.lower(),
         "aspect_ratio": aspect_ratio,
         "audio": True,
-        "enable_prompt_expansion": True,
         "enable_safety_checker": True,
-    })
+    }
+    if fal_model_id == "alibaba/wan-3.0/reference-to-video":
+        payload["enable_prompt_expansion"] = True
+    return await submit(fal_model_id, payload)
 
 
 async def submit_ltx_audio_video(
@@ -457,7 +550,7 @@ async def submit_ltx_audio_video(
     audio_url: str,
     aspect_ratio: str = "16:9",
 ) -> dict:
-    """LTX 2.5 Fast A2V: duration follows audio; output is fixed at 1080p.
+    """LTX 2.5 Fast and Pro A2V use the audio duration and output 1080p.
 
     Unlike LTX's I2V schema, this endpoint does not accept duration,
     resolution, fps, end_image_url or generate_audio fields.
@@ -474,5 +567,3 @@ async def download_file(url: str, dest_path: str) -> None:
     """Stream-download a remote file to dest_path. Used for the rendered
     Seedance R2V .mp4. Idempotent: overwrites dest_path."""
     await download_result(url, dest_path)
-
-

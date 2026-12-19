@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlparse
 from app.config import settings, OPENROUTER_BASE
+from app.services.image_models import check_image_references, image_extension
 from app.services.provider_io import log_provider, RemoteJobFailedError, download_result, retry_delay
 
 
@@ -23,6 +24,16 @@ class ImageGenerationResult:
     cost_usd: float | None
     generation_id: str | None
     usage: dict
+
+
+class ImageGenerationError(ValueError):
+    """A paid image response failed, retaining any reported billing."""
+
+    def __init__(self, message, *, cost_usd=None, generation_id=None, usage=None):
+        super().__init__(message)
+        self.cost_usd = cost_usd
+        self.generation_id = generation_id
+        self.usage = usage or {}
 
 
 _last_chat_billing: ContextVar[dict | None] = ContextVar(
@@ -111,8 +122,63 @@ async def chat(messages: list, model: Optional[str] = None, json_mode: bool = Fa
 
 
 # ---------------------------------------------------------------------------
-# Image generation  (chat completions with image modality)
+# Image generation (dedicated Images API and existing image-capable chat models)
 # ---------------------------------------------------------------------------
+
+def _image_payload(prompt: str, config: dict, references: list[str], aspect_ratio: str | None) -> dict:
+    check_image_references(config, references)
+    images = [
+        {"type": "image_url", "image_url": {"url": _data_url_from_path(path)}}
+        for path in references
+    ]
+    if config["route"] == "images":
+        payload = {"model": config["model_id"], "prompt": prompt, "n": 1}
+        if images:
+            payload["input_references"] = images
+        if aspect_ratio:
+            payload["aspect_ratio"] = aspect_ratio
+        for option in ("resolution", "quality"):
+            if config.get(option):
+                payload[option] = config[option]
+        return payload
+
+    if aspect_ratio:
+        prompt += f"\n\nOUTPUT FORMAT: Render a single image filling the {aspect_ratio} frame."
+    payload = {
+        "model": config["model_id"],
+        "modalities": ["image"],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, *images] if images else prompt}],
+    }
+    if aspect_ratio:
+        payload["image_config"] = {"aspect_ratio": aspect_ratio}
+    return payload
+
+
+def _image_http_error(response: httpx.Response, name: str) -> ImageGenerationError:
+    """Keep request echoes, signed URLs and encoded images out of saved errors."""
+    status = response.status_code
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    error = body.get("error") if isinstance(body, dict) else None
+    reason = str(error.get("message", "") if isinstance(error, dict) else "").casefold()
+    if status == 401:
+        action = "Check your OpenRouter key."
+    elif status == 402:
+        action = "Check your OpenRouter balance and account limits."
+    elif status == 413:
+        action = "Use smaller guide images or remove some references."
+    elif status == 429:
+        action = "The service is rate limited. Wait before submitting another request."
+    elif any(term in reason for term in ("content_policy", "content filter", "moderation", "safety")):
+        action = "The provider reported a content policy restriction. Review the image prompt and references."
+    elif status in (400, 422):
+        action = "The provider rejected the image settings. Check the prompt, aspect ratio and guide images."
+    else:
+        action = "Check OpenRouter request history before submitting another generation."
+    return ImageGenerationError(f"{name} · OpenRouter HTTP {status}. {action}")
+
 
 async def generate_image(
     prompt: str,
@@ -121,21 +187,12 @@ async def generate_image(
     aspect_ratio: Optional[str] = None,
     _retry_count: int = 0,
     _accumulated_cost: float = 0.0,
+    allow_text_retry: bool = False,
 ) -> ImageGenerationResult:
-    """Return image bytes plus OpenRouter's authoritative billed usage.
+    """Return one image plus OpenRouter's authoritative billed usage.
 
-    If reference_image_paths is provided, they're sent as multi-image input
-    so the model preserves character/style identity. Only useful with image
-    models that support multi-image conditioning (e.g. Gemini 2.5 Flash Image).
-
-    Gemini image models accept aspect_ratio through image_config. The prompt
-    also describes the required format for consistent composition.
-
-    Retry-on-text: Gemini 2.5 Flash Image sometimes returns a text description
-    instead of an image (typical when the prompt mentions a real person's name
-    and trips the likeness filter — the model "describes" the portrait but
-    refuses to render). When that happens we retry once with a stricter
-    "OUTPUT IMAGE ONLY" prefix to try to break the conversational fallback.
+    Never submit a second potentially billable request by default. The
+    optional retry applies only to text-only legacy chat responses.
     """
     from app.config import IMAGE_MODELS
     model_key = model or settings.default_image_model
@@ -145,49 +202,26 @@ async def generate_image(
             (model_cfg or {}).get("unavailable_reason")
             or f"Image model '{model_key}' is unavailable. Choose an available image model."
         )
-    model_id = model_cfg["model_id"]
-
-    # Inject aspect ratio cue if provided. Doubled emphasis because some
-    # image models otherwise default to 1:1 regardless of prompt content.
-    if aspect_ratio:
-        prompt = (
-            f"{prompt}\n\n"
-            f"OUTPUT FORMAT: Render at {aspect_ratio} aspect ratio. "
-            f"The frame must be {aspect_ratio} — do not output a square or differently-shaped image."
-        )
-
-    # Build content: text + optional reference images
-    content: list = [{"type": "text", "text": prompt}]
-    for ref_path in (reference_image_paths or []):
-        if not ref_path or not os.path.exists(ref_path):
-            continue
-        with open(ref_path, "rb") as rf:
-            ref_b64 = base64.b64encode(rf.read()).decode()
-        ext = ref_path.rsplit(".", 1)[-1].lower()
-        mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp"}.get(ext, "jpeg")
-        content.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:image/{mime};base64,{ref_b64}"},
-        })
-
-    payload = {
-        "model": model_id,
-        "modalities": ["image"],
-        "messages": [{"role": "user", "content": content if len(content) > 1 else prompt}],
-    }
-    if aspect_ratio and model_id.startswith("google/"):
-        payload["image_config"] = {"aspect_ratio": aspect_ratio}
-
-    async with httpx.AsyncClient(timeout=120) as client:
+    direct = model_cfg["route"] == "images"
+    endpoint = "images" if direct else "chat/completions"
+    payload = await asyncio.to_thread(_image_payload, prompt, model_cfg, reference_image_paths or [], aspect_ratio)
+    async with httpx.AsyncClient(timeout=300 if direct else 120) as client:
         r = await client.post(
-            f"{OPENROUTER_BASE}/chat/completions",
+            f"{OPENROUTER_BASE}/{endpoint}",
             headers=_headers(),
             json=payload,
         )
-        r.raise_for_status()
-        data = r.json()
+        try:
+            r.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise _image_http_error(r, model_cfg["name"]) from exc
+        try:
+            data = r.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise ImageGenerationError("Invalid image response. Check OpenRouter history before submitting again.")
 
-    msg = data["choices"][0]["message"]
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     response_cost_raw = usage.get("cost")
     response_cost = (
@@ -196,12 +230,37 @@ async def generate_image(
         else 0.0
     )
     total_cost = _accumulated_cost + response_cost
+    billed_cost = round(total_cost, 6) if isinstance(response_cost_raw, (int, float)) or _accumulated_cost > 0 else None
     generation_id = data.get("id") if isinstance(data.get("id"), str) else None
+    if direct:
+        # We request buffered inline data, avoiding expiring file URLs.
+        try:
+            pixels = base64.b64decode(data["data"][0]["b64_json"], validate=True)
+            if not pixels:
+                raise ValueError("Empty result")
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ImageGenerationError(
+                f"{model_cfg['name']} returned no usable image. Check provider history before trying again.",
+                cost_usd=billed_cost, generation_id=generation_id, usage=usage,
+            ) from exc
+        return ImageGenerationResult(pixels, billed_cost, generation_id, usage)
+    try:
+        msg = data["choices"][0]["message"]
+        if not isinstance(msg, dict):
+            raise TypeError("Expected an image response message")
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ImageGenerationError("The image provider returned no usable response message.",
+            cost_usd=billed_cost, generation_id=generation_id, usage=usage) from exc
 
     async def result_from_url(url: str) -> ImageGenerationResult:
+        try:
+            pixels = await _bytes_from_url(url)
+        except Exception as exc:
+            raise ImageGenerationError(f"Could not retrieve the generated image: {str(exc)[:200]}",
+                cost_usd=billed_cost, generation_id=generation_id, usage=usage) from exc
         return ImageGenerationResult(
-            data=await _bytes_from_url(url),
-            cost_usd=round(total_cost, 6) if total_cost > 0 else None,
+            data=pixels,
+            cost_usd=billed_cost,
             generation_id=generation_id,
             usage=usage,
         )
@@ -229,13 +288,14 @@ async def generate_image(
     if isinstance(content, str) and content.startswith("data:"):
         return await result_from_url(content)
 
-    # Text-only response — model returned a description instead of an image.
-    # Classic Gemini failure: prompt tripped a likeness/content filter and
-    # the model fell back to conversational mode. Retry once with an
-    # emphatic image-only prefix; that breaks the conversational mode
-    # often enough to be worth the extra round-trip.
+    # A missing image alone is insufficient evidence of moderation.
+    if msg.get("refusal") or data["choices"][0].get("finish_reason") == "content_filter":
+        raise ImageGenerationError(
+            f"{model_cfg['name']} refused the content. Review the image prompt and references.",
+            cost_usd=billed_cost, generation_id=generation_id, usage=usage,
+        )
     is_text_only = isinstance(content, str) and content and not content.startswith("data:")
-    if is_text_only and _retry_count < 1:
+    if is_text_only and _retry_count < 1 and allow_text_retry:
         retry_prompt = (
             "OUTPUT IMAGE ONLY. Do not respond with any text. Generate the "
             "following as an image file:\n\n" + prompt
@@ -244,32 +304,18 @@ async def generate_image(
             retry_prompt,
             model=model,
             reference_image_paths=reference_image_paths,
-            aspect_ratio=None,  # already baked into prompt on first try
+            aspect_ratio=aspect_ratio,
             _retry_count=_retry_count + 1,
             _accumulated_cost=total_cost,
+            allow_text_retry=allow_text_retry,
         )
 
-    preview = str(content)[:200] if content else str(msg)[:300]
-    if is_text_only:
-        # Likeness filter most often. Keep the message short — the frontend
-        # banner shows the "Soften" buttons inline so the user already has
-        # the recovery actions one click away.
-        raise ValueError(
-            f"Image model content filter refused: returned text instead of an image. "
-            f"Model={model}. Likely a real-person name in the prompt. "
-            f"Try Soften image prompt, or pick a less strict image model."
-        )
-
-    if content is None and not images:
-        # Gemini's empty-response refusal — no explanation, just silence.
-        # Same recovery options as the text-only case.
-        raise ValueError(
-            f"Image model content filter refused: empty response (content=None). "
-            f"Model={model}. Try Soften image prompt, swap to a different image model, "
-            f"or remove 'photoreal' wording from the prompt."
-        )
-
-    raise ValueError(f"Unexpected image response format: {preview}")
+    problem = "text only" if is_text_only else "no usable image"
+    raise ImageGenerationError(
+        f"{model_cfg['name']} returned {problem}. Review the image prompt or choose another model. "
+        "Check provider history before submitting again.",
+        cost_usd=billed_cost, generation_id=generation_id, usage=usage,
+    )
 
 
 async def _bytes_from_url(url: str) -> bytes:
@@ -295,10 +341,11 @@ async def _bytes_from_url(url: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 def _data_url_from_path(path: str) -> str:
-    ext = path.rsplit(".", 1)[-1].lower() if "." in path else "jpg"
-    mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp"}.get(ext, "jpeg")
     with open(path, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode()
+        data = f.read()
+    ext = image_extension(data, os.path.splitext(path)[1].lstrip(".").lower())
+    mime = {"png": "png", "webp": "webp"}.get(ext, "jpeg")
+    b64 = base64.b64encode(data).decode()
     return f"data:image/{mime};base64,{b64}"
 
 
@@ -383,12 +430,13 @@ async def submit_video_job(
             "Choose frame mode or character-reference mode before submitting."
         )
 
-    # Veo accepts a personGeneration passthrough that controls its real-person
-    # filter (default = dont_allow). Opt into allow_adult so photoreal
-    # portraits / first-frames featuring people don't get rejected. Other
-    # providers ignore unknown fields.
+    # OpenRouter wraps Google Vertex options under an extra parameters object.
     if model_id.startswith("google/veo"):
-        payload["personGeneration"] = "allow_adult"
+        payload["provider"] = {"options": {"google-vertex": {"parameters": {"personGeneration": "allow_adult"}}}}
+
+    for path in (first_frame_path, last_frame_path, *(reference_image_paths or [])):
+        if path is not None and not os.path.isfile(path):
+            raise RuntimeError("A selected frame or reference image is missing. Replace it before submitting.")
 
     # FrameImage extends ContentPartImage: needs type="image_url" + image_url{url}
     # and adds frame_type alongside.
@@ -463,18 +511,10 @@ async def submit_video_job(
                     what_was_rejected.append("last_frame")
                 payload_summary = " + ".join(what_was_rejected) or "image input(s)"
 
-                suggestion = (
-                    "Seedance has a stricter image-content filter than other models. "
-                    "Options: (a) switch this scene to Kling 3.0 Pro/Std or Veo 3.1 — "
-                    "both accept photoreal portraits where Seedance refuses; "
-                    "(b) activate a less-recognizable portrait variant for this character "
-                    "(blindfold / mask / heavy shadow / profile shot); "
-                    "(c) regenerate the first_frame with the same obscuring treatment."
-                )
                 raise RuntimeError(
                     f"Image content filter refused: {payload_summary}. "
-                    f"Model: {model_id}. {suggestion} "
-                    f"Raw provider error: {error_text[:300]}"
+                    f"Review the selected images and the provider's content requirements for {model_id}. "
+                    "No reference was removed and no automatic retry was made."
                 )
             # Other 4xx/5xx — surface as before.
             raise RuntimeError(

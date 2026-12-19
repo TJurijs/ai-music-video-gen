@@ -3,15 +3,16 @@ import shutil
 import json
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks
 from sqlmodel import Session, select
-from sqlalchemy import case, func, update
+from sqlalchemy import case, func, text, update
 from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel
 
 from app.database import get_session, engine
 from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob
-from app.config import settings, IMAGE_MODELS
+from app.config import settings
 from app.services import openrouter, pricing
+from app.services.image_models import image_extension, validate_image_model
 from app.services.urls import to_storage_url
 from app.services.media_files import (
     IMAGE_EXTENSIONS,
@@ -47,6 +48,7 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
+    apply_defaults_to_all_scenes: bool = False
     default_image_model: Optional[str] = None
     default_video_model: Optional[str] = None
     default_video_resolution: Optional[str] = None
@@ -59,29 +61,156 @@ class ProjectUpdate(BaseModel):
 
 @router.get("")
 def list_projects(db: Session = Depends(get_session)):
-    projects = db.exec(select(Project).order_by(Project.created_at.desc())).all()
-    song_counts = dict(db.exec(
-        select(Song.project_id, func.count(Song.id)).group_by(Song.project_id)
-    ).all())
-    scene_counts = {
-        project_id: (total, done)
-        for project_id, total, done in db.exec(
-            select(
-                Scene.project_id, func.count(Scene.id),
-                func.sum(case((Scene.status == "done", 1), else_=0)),
-            ).group_by(Scene.project_id)
-        ).all()
+    # Keep one card per root. Count songs and scenes in separate joins so a
+    # second song cannot inflate either the scene count or the render count.
+    projects = {
+        project.id: {
+            **project.model_dump(),
+            "song_count": song_count,
+            "scene_count": 0, "scenes_done": 0, "cover_url": None, "plan_versions": [],
+        }
+        for project, song_count in db.exec(
+            select(Project, func.count(Song.id))
+            .outerjoin(Song, Song.project_id == Project.id)
+            .where(Project.plan_version_root_id.is_(None))
+            .group_by(Project.id).order_by(Project.created_at.desc(), Project.id.desc())
+        )
     }
-    result = []
-    for p in projects:
-        scene_count, scenes_done = scene_counts.get(p.id, (0, 0))
-        result.append({
-            **p.model_dump(),
-            "song_count": song_counts.get(p.id, 0),
-            "scene_count": scene_count,
-            "scenes_done": scenes_done,
-        })
-    return result
+    # A missing still can fall back to the same scene's extracted frame, then
+    # the next scene. Read only paths and stop checking disk after a match.
+    covers = {}
+    for project_id, still, ending in db.exec(
+        select(Scene.project_id, Scene.reference_image_path, Scene.extracted_last_frame_path)
+        .where(Scene.reference_image_path.is_not(None) | Scene.extracted_last_frame_path.is_not(None))
+        .order_by(Scene.project_id, Scene.order, Scene.id)
+    ):
+        if project_id in covers:
+            continue
+        for path, mutable in ((still, False), (ending, True)):
+            if path and storage_path_is_safe(path) and os.path.isfile(path):
+                covers[project_id] = to_storage_url(path, cache_bust=mutable)
+                break
+
+    for version_id, root_id, name, total, done in db.exec(
+        select(Project.id, Project.plan_version_root_id, Project.plan_version_name,
+               func.count(Scene.id), func.sum(case((Scene.status == "done", 1), else_=0)))
+        .outerjoin(Scene, Scene.project_id == Project.id)
+        .group_by(Project.id).order_by(Project.id)
+    ):
+        card = projects.get(root_id or version_id)
+        if card is None:
+            continue
+        summary = {"scene_count": total, "scenes_done": done, "cover_url": covers.get(version_id)}
+        if root_id is None:
+            card.update(summary)
+        card["plan_versions"].append({"id": version_id, "name": name or "V1 · Original", **summary})
+    return list(projects.values())
+
+
+class PlanVersionCreate(BaseModel):
+    name: str
+    copy_scenes: bool = True
+
+
+@router.get("/{project_id}/plan-versions")
+def list_plan_versions(project_id: int, db: Session = Depends(get_session)):
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    root = project.plan_version_root_id or project.id
+    return [
+        {"id": version.id, "name": version.plan_version_name or "V1 · Original",
+         "scene_count": count}
+        for version, count in db.exec(
+            select(Project, func.count(Scene.id)).outerjoin(Scene, Scene.project_id == Project.id)
+            .where((Project.id == root) | (Project.plan_version_root_id == root))
+            .group_by(Project.id).order_by(Project.id)
+        )
+    ]
+
+
+@router.post("/{project_id}/plan-versions", status_code=201)
+def create_plan_version(project_id: int, data: PlanVersionCreate, db: Session = Depends(get_session)):
+    db.execute(text("BEGIN IMMEDIATE"))
+    source = db.get(Project, project_id)
+    if not source:
+        raise HTTPException(404, "Project not found")
+    name = data.name.strip()
+    if not 1 <= len(name) <= 80:
+        raise HTTPException(400, "Enter a version name from 1 to 80 characters.")
+    if source.scene_plan_claim:
+        raise HTTPException(409, "Wait for scene planning to finish before creating a version.")
+    song = db.exec(select(Song).where(Song.project_id == project_id)).first()
+    if not song or song.status != "ready" or not song.file_path:
+        raise HTTPException(400, "Prepare the song before creating another scene plan.")
+    root = source.plan_version_root_id or source.id
+    existing = list_plan_versions(project_id, db)
+    if any(item["name"].casefold() == name.casefold() for item in existing):
+        raise HTTPException(409, "A plan version already has that name.")
+    version = Project(
+        name=source.name, description=source.description, style=source.style,
+        aspect_ratio=source.aspect_ratio, story_seed=source.story_seed,
+        default_image_model=source.default_image_model,
+        default_video_model=source.default_video_model,
+        default_video_resolution=source.default_video_resolution,
+        plan_version_root_id=root, plan_version_name=name,
+    )
+    db.add(version)
+    db.flush()
+    copied: list[str] = []
+
+    def copy_media(path: str | None, folder: str, prefix: str) -> str | None:
+        if not path or not storage_path_is_safe(path) or not os.path.isfile(path):
+            return None
+        destination = upload_destination(version.id, folder, prefix, os.path.splitext(path)[1].lstrip("."))
+        copied.append(destination)
+        shutil.copyfile(path, destination)
+        return destination
+
+    try:
+        audio = copy_media(song.file_path, "audio", "song")
+        if not audio:
+            raise HTTPException(400, "The project song is missing from storage.")
+        db.add(Song(**song.model_dump(exclude={"id", "project_id", "file_path"}), project_id=version.id, file_path=audio))
+        for character in source.characters:
+            portrait = copy_media(character.reference_image_path, "characters", "portrait")
+            model = character.portrait_model
+            clone = Character(
+                project_id=version.id, name=character.name, description=character.description,
+                trigger_word=character.trigger_word, portrait_model=model,
+                reference_image_path=portrait, portrait_status="done" if portrait else "idle",
+            )
+            db.add(clone)
+            if portrait:
+                db.flush()
+                db.add(CharacterAsset(character_id=clone.id, file_path=portrait, model_used=model))
+        if data.copy_scenes:
+            from app.models import SceneAsset
+            for scene in sorted(source.scenes, key=lambda row: row.order):
+                still = copy_media(scene.reference_image_path, "references", "opening")
+                end = copy_media(scene.target_end_frame_path, "references", "ending")
+                clone = Scene(
+                    project_id=version.id, order=scene.order, audio_start=scene.audio_start, audio_end=scene.audio_end,
+                    lyrics_segment=scene.lyrics_segment, description=scene.description,
+                    video_prompt=scene.video_prompt, image_prompt=scene.image_prompt, prompts_expanded=scene.prompts_expanded,
+                    image_model=scene.image_model, image_model_override=scene.image_model_override,
+                    video_model=scene.video_model, video_model_override=scene.video_model_override,
+                    resolution=scene.resolution, video_reference_mode=scene.video_reference_mode,
+                    audio_sync_enabled=scene.audio_sync_enabled, align_to_beats=scene.align_to_beats,
+                    chain_from_prev=scene.chain_from_prev, reference_image_path=still, target_end_frame_path=end,
+                    status="image_ready" if still else "pending",
+                )
+                db.add(clone)
+                if still:
+                    db.flush()
+                    db.add(SceneAsset(scene_id=clone.id, asset_type="image", file_path=still, model_used=scene.image_model))
+        db.commit()
+    except Exception:
+        db.rollback()
+        remove_storage_files(copied)
+        raise
+    db.refresh(version)
+    return version
 
 
 @router.post("", status_code=201)
@@ -109,7 +238,7 @@ async def expand_style(req: ExpandStyleRequest):
     from app.services.scene_planner import expand_style_description
     result = await expand_style_description(
         raw_style=req.style,
-        llm_model=req.llm_model or "google/gemini-3-flash-preview",
+        llm_model=req.llm_model or settings.default_llm_model,
     )
     return {"expanded": (result.get("expanded") or req.style).strip()}
 
@@ -150,39 +279,56 @@ def get_project(project_id: int, db: Session = Depends(get_session)):
 
 @router.patch("/{project_id}")
 def update_project(project_id: int, data: ProjectUpdate, db: Session = Depends(get_session)):
+    bulk = data.apply_defaults_to_all_scenes
+    if bulk:
+        db.execute(text("BEGIN IMMEDIATE"))
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
     if project.scene_plan_claim:
         raise HTTPException(409, "Scene planning is running. Wait for the current batch before changing the brief, visual style or generation defaults.")
-    payload = data.model_dump(exclude_none=True)
+    payload = data.model_dump(exclude_none=True, exclude={"apply_defaults_to_all_scenes"})
+    all_scenes = db.exec(select(Scene).where(Scene.project_id == project_id).order_by(Scene.order)).all() if bulk else []
+    skipped_video = []
     scene_updates = {}
-    if data.default_image_model is not None:
-        from app.services.image_models import validate_image_model
+    if bulk or data.default_image_model is not None:
         from app.routers.scenes import _ensure_scene_idle
-        validate_image_model(data.default_image_model)
-        inherited = db.exec(select(Scene).where(Scene.project_id == project_id, Scene.image_model_override == False)).all()  # noqa: E712
+        image_model = payload.get("default_image_model", project.default_image_model)
+        validate_image_model(image_model)
+        inherited = all_scenes if bulk else db.exec(select(Scene).where(Scene.project_id == project_id, Scene.image_model_override == False)).all()  # noqa: E712
         for scene in inherited:
+            if bulk and scene.generation_run_id:
+                raise HTTPException(409, f"Scene {scene.order} is queued or generating. Wait before applying defaults.")
             _ensure_scene_idle(scene, db)
         for scene in inherited:
-            scene_updates[scene.id] = (scene, {"image_model": data.default_image_model})
-    if {"default_video_model", "default_video_resolution", "aspect_ratio"}.intersection(payload):
+            patch = {"image_model": image_model}
+            if bulk:
+                patch["image_model_override"] = False
+            scene_updates[scene.id] = (scene, patch)
+    if bulk or {"default_video_model", "default_video_resolution", "aspect_ratio"}.intersection(payload):
         from app.services.video_defaults import validate_video_defaults, apply_video_settings
         from app.routers.scenes import _ensure_scene_idle, _validate_video_settings
         candidate_project = project.model_copy(update=payload)
-        validate_video_defaults(candidate_project.default_video_model,
-                                candidate_project.default_video_resolution,
-                                candidate_project.aspect_ratio)
-        if {"default_video_model", "default_video_resolution"}.intersection(payload):
-            inherited = db.exec(select(Scene).where(Scene.project_id == project_id, Scene.video_model_override == False)).all()  # noqa: E712
+        video_config = validate_video_defaults(candidate_project.default_video_model,
+                                               candidate_project.default_video_resolution,
+                                               candidate_project.aspect_ratio)
+        if bulk or {"default_video_model", "default_video_resolution"}.intersection(payload):
+            from app.services.generation_service import _validate_video_references
+            inherited = all_scenes if bulk else db.exec(select(Scene).where(Scene.project_id == project_id, Scene.video_model_override == False)).all()  # noqa: E712
             for scene in inherited:
                 _ensure_scene_idle(scene, db, include_remote_job=True)
                 patch = {"video_model_override": False}
                 apply_video_settings(scene, patch, db, project_override=candidate_project)
                 try:
                     _validate_video_settings(scene, patch, db, project_override=candidate_project)
-                except HTTPException as exc:
-                    raise HTTPException(exc.status_code, f"Scene {scene.order} follows the project defaults: {exc.detail} Set a scene override first or choose compatible defaults.") from exc
+                    if bulk:
+                        _validate_video_references(scene.model_copy(update=patch), db, video_config)
+                except (HTTPException, RuntimeError) as exc:
+                    detail = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+                    if not bulk:
+                        raise HTTPException(exc.status_code, f"Scene {scene.order} follows the project defaults: {detail} Set a scene override first or choose compatible defaults.") from exc
+                    skipped_video.append({"order": scene.order, "reason": detail})
+                    patch = {"video_model_override": True}
                 previous = scene_updates.get(scene.id, (scene, {}))[1]
                 scene_updates[scene.id] = (scene, {**previous, **patch})
     # Validate the entire change before applying any scene updates.
@@ -196,6 +342,12 @@ def update_project(project_id: int, data: ProjectUpdate, db: Session = Depends(g
     db.add(project)
     db.commit()
     db.refresh(project)
+    if bulk:
+        return {**project.model_dump(), "defaults_application": {
+            "image_scenes": len(all_scenes),
+            "video_scenes": len(all_scenes) - len(skipped_video),
+            "skipped_video": skipped_video,
+        }}
     return project
 
 
@@ -238,6 +390,15 @@ def delete_project(project_id: int, db: Session = Depends(get_session)):
             "Wait for it to finish before deleting the project.",
         )
 
+    if project.plan_version_root_id is None:
+        alternatives = db.exec(select(Project).where(Project.plan_version_root_id == project_id).order_by(Project.id)).all()
+        if alternatives:
+            successor = alternatives[0]
+            successor.plan_version_root_id = None
+            db.add(successor)
+            for alternative in alternatives[1:]:
+                alternative.plan_version_root_id = successor.id
+                db.add(alternative)
     db.delete(project)
     db.commit()
 
@@ -359,7 +520,7 @@ async def upload_character_image(
 # Character image: AI-generate from description
 # ---------------------------------------------------------------------------
 class GeneratePortraitRequest(BaseModel):
-    image_model: str = "gemini-flash-image"
+    image_model: str | None = None
 
 
 @router.post("/{project_id}/characters/{char_id}/portrait", status_code=201)
@@ -372,8 +533,13 @@ async def generate_character_portrait(
     char = db.get(Character, char_id)
     if not char or char.project_id != project_id:
         raise HTTPException(404, "Character not found")
-    if req.image_model not in IMAGE_MODELS:
-        raise HTTPException(400, f"Unknown image model: {req.image_model}")
+    model = req.image_model
+    if model is None:
+        project = db.get(Project, project_id)
+        if not project:
+            raise HTTPException(404, "Project not found")
+        model = project.default_image_model
+    validate_image_model(model)
     if not settings.openrouter_api_key:
         raise HTTPException(400, "OPENROUTER_API_KEY is missing")
     claimed = db.exec(
@@ -386,14 +552,14 @@ async def generate_character_portrait(
         .values(
             portrait_status="generating",
             portrait_error=None,
-            portrait_model=req.image_model,
+            portrait_model=model,
         )
     )
     if claimed.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "Portrait generation is already running")
     db.commit()
-    background_tasks.add_task(_generate_portrait_bg, char_id, req.image_model)
+    background_tasks.add_task(_generate_portrait_bg, char_id, model)
     return {"message": "Portrait generation started", "character_id": char_id}
 
 
@@ -527,7 +693,7 @@ async def expand_character(
         current_description=char.description,
         style=project.style if project else "",
         theme_analysis=theme,
-        llm_model=req.llm_model or "google/gemini-3-flash-preview",
+        llm_model=req.llm_model or settings.default_llm_model,
     )
     new_desc = (result.get("description") or "").strip()
     if not new_desc:
@@ -592,7 +758,7 @@ async def regenerate_character(
         current_description="",
         style=project.style if project else "",
         theme_analysis=theme,
-        llm_model=req.llm_model or "google/gemini-3-flash-preview",
+        llm_model=req.llm_model or settings.default_llm_model,
         other_characters=other_chars or None,
         previous_description=char.description or None,
     )
@@ -636,6 +802,7 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
         char.portrait_model = image_model
         db.add(char); db.commit()
 
+        image_result = None
         try:
             # Reference portraits feed downstream image + video gen via
             # input_references for identity anchoring. The portrait simply
@@ -646,20 +813,29 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
             # personGeneration). See VIDEO_MODELS in config.py for the
             # permissiveness notes.
             base = (
-                f"Generate a reference portrait image of {char.name}. "
+                "Generate ONE square single-camera photograph, showing ONE person ONCE. "
+                "One continuous head-and-shoulders composition filling the whole canvas, "
+                "with one centered face, sharp eyes and a plain continuous background. "
+                "No panels, contact sheets, alternate views, repeated subjects, borders, "
+                "blurred sidebars or mirrored background fill. "
+                f"The subject is {char.name}. "
                 f"Subject: {char.description} "
                 "Composition: head-and-shoulders framing, looking at camera, sharp focus, "
                 "neutral simple background, even lighting so the character is fully readable. "
                 "Output the image directly — do NOT respond with a text description."
             )
             if style:
-                prompt = f"{base}\n\nVisual style guide (apply throughout): {style}"
+                prompt = (
+                    f"{base}\n\nVisual treatment only, subordinate to the single-person "
+                    f"portrait composition above: {style}\n"
+                    "Keep the plain portrait background; do not introduce scenery or extra views."
+                )
             else:
                 prompt = base + " Photorealistic, professional reference photo."
-            image_result = await openrouter.generate_image(prompt, image_model)
+            image_result = await openrouter.generate_image(prompt, image_model, aspect_ratio="1:1")
             image_bytes = image_result.data
             dest_path = upload_destination(
-                char.project_id, "characters", f"char_{char_id}_generated", "jpg",
+                char.project_id, "characters", f"char_{char_id}_generated", image_extension(image_bytes),
             )
             temporary_path = f"{dest_path}.tmp"
             with open(temporary_path, "xb") as f:
@@ -713,6 +889,15 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
         except Exception as e:
             remove_storage_file(temporary_path)
             remove_storage_file(dest_path)
+            billed = e if isinstance(e, openrouter.ImageGenerationError) else image_result
+            if billed is not None and billed.cost_usd is not None:
+                db.add(GenerationJob(
+                    project_id=char.project_id, job_type="image", provider="openrouter", status="failed",
+                    cost_usd=billed.cost_usd, cost_detail=f"Character portrait — {image_model} · actual OpenRouter usage",
+                    external_id=billed.generation_id, error=str(e)[:300],
+                    request_json=json.dumps({"model_key": image_model, "usage": billed.usage}, ensure_ascii=False),
+                    completed_at=datetime.utcnow(),
+                ))
             char.portrait_status = "error"
             char.portrait_error = str(e)[:300]
             db.add(char); db.commit()
@@ -723,6 +908,7 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
 # Suggest characters with AI — uses song's theme analysis + visual style
 # ---------------------------------------------------------------------------
 class SuggestCharactersRequest(BaseModel):
+    llm_model: Optional[str] = None
     visual_style: Optional[str] = None
     count: int = 3
 
@@ -750,7 +936,7 @@ async def suggest_characters(
     style = req.visual_style or project.style or theme_data.get("suggested_visual_style") or ""
 
     from app.services.scene_planner import suggest_characters as _suggest
-    suggestions = await _suggest(theme_data, style, req.count)
+    suggestions = await _suggest(theme_data, style, req.count, llm_model=req.llm_model)
 
     # Persist each as a Character row (no portraits yet — user generates 1 by 1)
     created = []

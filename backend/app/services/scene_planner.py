@@ -198,7 +198,15 @@ async def auto_plan_scenes(
     return scenes
 
 
-def compute_scene_windows(duration: float, target_scene_duration: float) -> list[tuple[int, int]]:
+def planning_contract(route: dict) -> dict:
+    """Keep long continuous ranges out of the token budget without hiding gaps."""
+    lengths = route.get("durations") or []
+    if len(lengths) > 40 and lengths == list(range(lengths[0], lengths[-1] + 1)):
+        return {**route, "durations": f"any whole number of seconds from {lengths[0]} to {lengths[-1]} inclusive"}
+    return route
+
+
+def compute_scene_windows(duration: float, target_scene_duration: float, *, max_duration: int = 60) -> list[tuple[int, int]]:
     """Use the requested render length exactly, including the closing clip.
 
     Never distribute leftover song time across scenes: that can exceed both
@@ -208,9 +216,9 @@ def compute_scene_windows(duration: float, target_scene_duration: float) -> list
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Song duration must be a positive finite number")
     if (not math.isfinite(target_scene_duration)
-            or not 1 <= target_scene_duration <= 60
+            or not 1 <= target_scene_duration <= max_duration
             or int(target_scene_duration) != target_scene_duration):
-        raise ValueError("Scene length must be a whole number from 1 to 60 seconds")
+        raise ValueError(f"Scene length must be a whole number from 1 to {max_duration} seconds")
     length = int(target_scene_duration)
     count = math.ceil(duration / length)
     return [(index * length, (index + 1) * length) for index in range(count)]
@@ -337,7 +345,7 @@ async def plan_scene_batch(
         f"Sectional structure (the LLM-side context for pacing):\n{sections_with_lyrics}\n\n"
         f"{previous_block}"
         + ("FULL-SONG TIMING OUTLINE (reserved story beat per scene):\n" + json.dumps(timing_outline, ensure_ascii=False) + "\n\n" if timing_outline else "")
-        + ("CONNECTED VIDEO MODE (respect its inputs and limitations):\n" + json.dumps(video_contract, ensure_ascii=False) + "\n\n" if video_contract else "")
+        + ("CONNECTED VIDEO MODE (respect its inputs and limitations):\n" + json.dumps(planning_contract(video_contract), ensure_ascii=False) + "\n\n" if video_contract else "")
         +
         f"{batch_block}\n\n"
         f"Total plan size: {total_scenes} scenes. This batch is scenes "
@@ -416,7 +424,7 @@ async def soften_prompt(
     raw_prompt: str,
     style: str = "",
     error_message: str = "",
-    llm_model: str = "google/gemini-3-flash-preview",
+    llm_model: str | None = None,
 ) -> dict:
     """Rewrite a video/image prompt to bypass content-filter rejection while
     preserving the cinematic intent. Used when the video model returns
@@ -464,7 +472,7 @@ Return JSON only: {{"softened": "...the rewritten prompt..."}}"""
 
 async def expand_style_description(
     raw_style: str,
-    llm_model: str = "google/gemini-3-flash-preview",
+    llm_model: str | None = None,
 ) -> dict:
     """Clarify the chosen look without replacing the user's visual decisions."""
     raw = (raw_style or "").strip()
@@ -499,7 +507,7 @@ async def expand_character_description(
     current_description: str,
     style: str,
     theme_analysis: dict | None = None,
-    llm_model: str = "google/gemini-3-flash-preview",
+    llm_model: str | None = None,
     other_characters: list[dict] | None = None,
     previous_description: str | None = None,
 ) -> dict:
@@ -608,7 +616,7 @@ Return JSON only with these keys (English summaries):
 }}"""
 
 
-async def analyze_song_theme(title: str, artist: str, lyrics: str) -> dict:
+async def analyze_song_theme(title: str, artist: str, lyrics: str, llm_model: str | None = None) -> dict:
     """Returns dict with theme, narrative, mood, characters_in_lyrics, visual_world, suggested_visual_style."""
     raw = await openrouter.chat(
         messages=[{
@@ -619,6 +627,7 @@ async def analyze_song_theme(title: str, artist: str, lyrics: str) -> dict:
                 lyrics=lyrics or "(no lyrics)",
             ),
         }],
+        model=llm_model,
         json_mode=True,
     )
     return _parse_json_object(raw)
@@ -714,6 +723,7 @@ async def suggest_characters(
     theme_data: dict,
     visual_style: str,
     count: int = 3,
+    llm_model: str | None = None,
 ) -> list[dict]:
     """Generate character proposals from a song's theme analysis + visual style."""
     raw = await openrouter.chat(
@@ -729,6 +739,7 @@ async def suggest_characters(
                 count=count,
             ),
         }],
+        model=llm_model,
         json_mode=True,
     )
     parsed = _parse_json_scenes(raw)  # reuses tolerant array parser
@@ -751,7 +762,7 @@ async def generate_scene_prompts(
     next_image_prompt: Optional[str] = None,
     duration_seconds: Optional[float] = None,
     story_seed: Optional[str] = None,
-    llm_model: str = "google/gemini-3-flash-preview",
+    llm_model: str | None = None,
     scene_order: Optional[int] = None,
     total_scenes: Optional[int] = None,
     first_frame_path: Optional[str] = None,
@@ -826,7 +837,7 @@ async def generate_continuation_prompts(
     all_prev_scenes: Optional[list] = None,
     audio_position_pct: Optional[float] = None,
     total_scenes_estimate: Optional[int] = None,
-    llm_model: str = "google/gemini-3-flash-preview",
+    llm_model: str | None = None,
     scene_order: Optional[int] = None,
     target_end_frame_path: Optional[str] = None,
     scene_image_role: str = "first_frame",

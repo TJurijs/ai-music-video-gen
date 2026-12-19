@@ -9,13 +9,13 @@ import pytest
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
-from app.config import settings, VIDEO_MODELS
+from app.config import settings
 from app.models import Scene, GenerationJob, SceneAsset, Project
 from app.routers.scenes import set_end_frame, EndFrameUpdate, update_scene, SceneUpdate
 from app.services import generation_service as generation
 from app.routers import scenes as scene_router
 from app.services.end_frame import extract_anchor
-from test_new_model_workflows import submitted_payloads, _scene_with_portraits
+from test_new_model_workflows import _scene_with_portraits
 
 
 def target_file(tmp_path):

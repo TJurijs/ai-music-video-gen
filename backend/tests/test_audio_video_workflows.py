@@ -102,21 +102,29 @@ def fal_transport(monkeypatch, tmp_path):
     monkeypatch.setattr(generation, "_probe_duration", lambda path: 15.0)
     monkeypatch.setattr(generation, "_prepare_generated_video", prepare)
     monkeypatch.setattr(generation, "_generate_image", no_image)
-    monkeypatch.setattr(generation, "_conform_audio_driven_video_duration", lambda path, duration: state["conform"].append(duration))
+    monkeypatch.setattr(generation, "_conform_audio_driven_video_duration", lambda path, duration, **options: state["conform"].append(duration))
     return state
 
 
-@pytest.mark.parametrize("model,route,cost", [
-    ("wan-2.7", "wan-i2v-audio", 1.5),
-    ("ltx-2.5-fast", "ltx-a2v", 1.95),
+@pytest.mark.parametrize("model,route,duration,cost", [
+    ("wan-2.7", "wan-i2v-audio", 15, 1.5),
+    ("ltx-2.5-fast", "ltx-a2v", 15, 1.95),
+    ("ltx-2.5-pro", "ltx-a2v", 5, 0.85),
+    ("ltx-2.5-pro", "ltx-a2v", 10, 1.70),
 ])
 @pytest.mark.parametrize("chained", [False, True])
 @pytest.mark.asyncio
 async def test_song_route_submits_exact_contract_and_frame_and_price(
-    test_engine, tmp_path, fal_transport, model, route, cost, chained,
+    test_engine, tmp_path, fal_transport, monkeypatch, model, route, duration, cost, chained,
 ):
+    monkeypatch.setattr(generation, "_probe_duration", lambda path: float(duration))
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, model, chained=chained)
+        scene = make_scene(db, tmp_path, model, chained=chained, duration=duration)
+        if model == "ltx-2.5-pro":
+            scene.audio_sync_enabled = True
+            scene.resolution = "1080p"
+            db.add(scene)
+            db.commit()
         report = generation.scene_generation_preflight(scene, db, phase="video")
         assert report["ready"], report["errors"]
         assert report["provider"] == "fal"
@@ -124,12 +132,14 @@ async def test_song_route_submits_exact_contract_and_frame_and_price(
         assert report["estimated_video_cost"] == pytest.approx(cost)
         await generation._run_pipeline(scene, db, test_engine, phase="video")
 
-        path, payload = fal_transport["payloads"][0]
+        [(path, payload)] = fal_transport["payloads"]
         assert path == "/" + VIDEO_MODELS[model]["fal_audio_model_id"]
+        if model == "ltx-2.5-pro":
+            assert path == "/lightricks/ltx-2.5/audio-to-video/pro"
         assert payload["audio_url"] == "https://media.invalid/exact.wav"
         assert payload["image_url"].endswith("/previous.jpg" if chained else "/still.jpg")
         assert [p.name for p in fal_transport["uploads"]] == ["exact.wav", "previous.jpg" if chained else "still.jpg"]
-        assert fal_transport["slices"] == [(15 if chained else 0, 15, {"lossless": True})]
+        assert fal_transport["slices"] == [(15 if chained else 0, duration, {"lossless": True})]
         if model == "wan-2.7":
             assert payload == {
                 "prompt": scene.video_prompt, "image_url": payload["image_url"],
@@ -145,11 +155,112 @@ async def test_song_route_submits_exact_contract_and_frame_and_price(
         asset = db.exec(select(SceneAsset)).one()
         assert job.provider == "fal" and job.status == "completed"
         assert job.cost_usd == asset.cost_usd == pytest.approx(cost)
-        assert json.loads(job.request_json)["duration"] == 15
+        snapshot = json.loads(job.request_json)
+        assert snapshot["duration"] == snapshot["audio_duration"] == duration
+        assert snapshot["model_key"] == asset.model_used == model
+        assert "/" + snapshot["model_id"] == path
         assert json.loads(asset.metadata_json)["reference_mode"] == "frame"
         assert json.loads(asset.metadata_json)["route"] == route
-        assert fal_transport["conform"] == [15]
+        assert fal_transport["conform"] == [duration]
         assert scene.status == "done"
+
+
+@pytest.mark.parametrize("model,route,cost,anchoring", [
+    ("h3-max", "h3-max-audio", 1.28, "exact"),
+    ("h3-max-director", "h3-director-audio", 9.60, "exact"),
+    ("seedance-2.5-fal", "seedance-2.5-fal-audio", 9.312, "guided"),
+    ("seedance-2.6-fal", "seedance-2.6-fal-audio", 9.6422, "guided"),
+    ("seedance-2.5-flash-fal", "seedance-2.5-flash-fal-audio", 2.4192, "guided"),
+    ("h3-max-turbo", "h3-max-turbo-audio", 0.64, "exact"),
+])
+@pytest.mark.asyncio
+async def test_new_fal_models_preserve_both_anchors_and_song(
+    test_engine, tmp_path, fal_transport, monkeypatch, model, route, cost, anchoring,
+):
+    from app.services import fal_director
+    from app.services.video_capabilities import video_capability_routes
+
+    director_payloads = []
+
+    async def record_director(output_path, is_cancelled, on_session, **inputs):
+        assert not is_cancelled()
+        on_session("director-session")
+        director_payloads.append(inputs)
+        Path(output_path).write_bytes(b"recorded video")
+
+    monkeypatch.setattr(fal_director, "render_clip", record_director)
+    monkeypatch.setattr(fal_director, "transport_available", lambda: True)
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, model, duration=8)
+        scene.resolution = "720p" if "flash" in model else "1080p"
+        target = tmp_path / "end.png"
+        target.write_bytes(b"last frame")
+        scene.target_end_frame_path = str(target)
+        db.add(scene)
+        db.commit()
+        report = generation.scene_generation_preflight(scene, db, phase="video")
+        assert report["ready"], report["errors"]
+        assert report["provider"] == "fal" and report["route"] == route
+        assert report["estimated_video_cost"] == pytest.approx(cost)
+
+        [capability] = video_capability_routes(VIDEO_MODELS[model])
+        assert capability["firstFrame"] and capability["lastFrame"] and capability["audioReference"]
+        assert capability["frameAnchoring"] == anchoring
+        if model == "h3-max-director":
+            assert capability["minimumBillableSeconds"] == 60
+
+        await generation._run_pipeline(scene, db, test_engine, phase="video")
+        assert [p.name for p in fal_transport["uploads"]] == ["exact.wav", "still.jpg", "end.png"]
+        assert fal_transport["slices"] == [(0, 8, {"lossless": True})]
+        if model == "h3-max-director":
+            assert fal_transport["payloads"] == [] and fal_transport["polls"] == 0
+            [payload] = director_payloads
+            assert payload["duration"] == 8
+        else:
+            [(path, payload)] = fal_transport["payloads"]
+            assert path == "/" + VIDEO_MODELS[model]["fal_audio_model_id"]
+        if model.startswith("seedance-"):
+            assert payload["image_urls"] == ["https://media.invalid/still.jpg", "https://media.invalid/end.png"]
+            assert payload["audio_urls"] == ["https://media.invalid/exact.wav"]
+        else:
+            assert payload["image_url"] == "https://media.invalid/still.jpg"
+            assert payload["end_image_url"] == "https://media.invalid/end.png"
+            audio_key = "audio_url" if model == "h3-max-director" else "target_audio_url"
+            assert payload[audio_key] == "https://media.invalid/exact.wav"
+        job = db.exec(select(GenerationJob)).one()
+        assert job.status == "completed" and job.cost_usd == pytest.approx(cost)
+        asset = db.exec(select(SceneAsset)).one()
+        metadata = json.loads(asset.metadata_json)
+        assert metadata["frame_anchoring"] == anchoring
+        assert metadata["target_end_frame_used"]
+        assert scene.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_wan_song_route_submits_last_frame_and_preserves_it_on_resume(test_engine, tmp_path, fal_transport):
+    fal_transport["fail_poll"] = True
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, "wan-2.7")
+        target = tmp_path / "ending.png"
+        target.write_bytes(b"last-frame target")
+        scene.target_end_frame_path = str(target)
+        db.add(scene)
+        db.commit()
+        report = generation.scene_generation_preflight(scene, db, phase="video")
+        assert report["ready"], report["errors"]
+        with pytest.raises(fal_client.RemoteJobPendingError):
+            await generation._run_pipeline(scene, db, test_engine, phase="video")
+        _, payload = fal_transport["payloads"][0]
+        assert payload["image_url"].endswith("/still.jpg")
+        assert payload["end_image_url"].endswith("/ending.png")
+        assert payload["audio_url"].endswith("/exact.wav")
+        assert payload["enable_prompt_expansion"] is False
+        job = db.exec(select(GenerationJob)).one()
+        assert json.loads(job.request_json)["target_end_frame_path"] == str(target)
+        await generation._run_pipeline(scene, db, test_engine, phase="video", force=True)
+        assert len(fal_transport["payloads"]) == 1
+        assert len(fal_transport["uploads"]) == 3
+        assert json.loads(db.exec(select(SceneAsset)).one().metadata_json)["target_end_frame_used"]
 
 
 @pytest.mark.parametrize("model", ["wan-2.7", "ltx-2.5-fast"])
@@ -184,6 +295,8 @@ async def test_recovery_retrieves_saved_route_without_second_charge(
     ("ltx-2.5-fast", "720p", "16:9", 15, "720p"),
     ("ltx-2.5-fast", "1080p", "1:1", 15, "1:1"),
     ("ltx-2.5-fast", "1080p", "16:9", 21, "21s"),
+    ("ltx-2.5-pro", "720p", "16:9", 6, "720p"),
+    ("ltx-2.5-pro", "1080p", "16:9", 11, "11s"),
     ("wan-2.7", "720p", "16:9", 16, "16s"),
 ])
 @pytest.mark.asyncio
@@ -192,6 +305,7 @@ async def test_invalid_song_route_options_block_before_upload_or_image(
 ):
     with Session(test_engine) as db:
         scene = make_scene(db, tmp_path, model, duration=duration)
+        scene.audio_sync_enabled = True
         scene.resolution = resolution
         project = db.get(Project, scene.project_id)
         project.aspect_ratio = aspect
@@ -203,6 +317,22 @@ async def test_invalid_song_route_options_block_before_upload_or_image(
         with pytest.raises(RuntimeError, match=reason):
             await generation._run_pipeline(scene, db, test_engine, phase="video")
         assert not fal_transport["payloads"] and not fal_transport["uploads"]
+
+
+@pytest.mark.asyncio
+async def test_ltx_pro_song_rejects_last_frame_before_upload(test_engine, tmp_path, fal_transport):
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, "ltx-2.5-pro", duration=6)
+        scene.audio_sync_enabled = True
+        scene.resolution = "1080p"
+        scene.target_end_frame_path = str(tmp_path / "still.jpg")
+        db.add(scene)
+        db.commit()
+        report = generation.scene_generation_preflight(scene, db, phase="video")
+        assert not report["ready"] and any("last frame" in error for error in report["errors"])
+        with pytest.raises(RuntimeError, match="last frame"):
+            await generation._run_pipeline(scene, db, test_engine, phase="video")
+        assert not fal_transport["slices"] and not fal_transport["uploads"] and not fal_transport["payloads"]
 
 
 def test_wan_preserves_independent_openrouter_and_fal_limits():
@@ -234,6 +364,30 @@ def test_preflight_explains_wan_contract_input_failures_before_submission(
         assert not report["ready"]
         assert any(reason in error for error in report["errors"])
         assert not fal_transport["payloads"] and not fal_transport["uploads"]
+
+
+@pytest.mark.asyncio
+async def test_scene_starts_match_continuously_decoded_mp3(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path)
+        song = db.exec(select(Song)).one()
+        song.file_path = str(tmp_path / "source.mp3")
+        db.add(song)
+        db.commit()
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",
+            "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", song.file_path,
+        ], check=True, capture_output=True)
+        master = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", song.file_path, "-f", "s16le", "-",
+        ])
+        for start, end in [(2, 4), (2.375, 4.125)]:
+            scene.audio_start, scene.audio_end = start, end
+            path = await generation._extract_audio_segment(scene, db, lossless=True)
+            with wave.open(path, "rb") as wav:
+                bytes_per_second = 48000 * 2 * 2
+                assert wav.readframes(wav.getnframes()) == master[int(start * bytes_per_second):int(end * bytes_per_second)]
 
 
 @pytest.mark.asyncio
@@ -276,3 +430,73 @@ def test_actual_video_frame_rounding_and_short_render_rejection(tmp_path, monkey
         with pytest.raises(RuntimeError, match="not activated"):
             generation._conform_audio_driven_video_duration(str(video), expected)
         assert video.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration,cost", [(5, 0.4), (15, 1.2), (16, 1.536), (130, 12.48)])
+async def test_image_lip_sync_uses_lyrics_audio_only(test_engine, tmp_path, fal_transport, duration, cost):
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, "h3-max-lip-sync", duration=duration)
+        scene.resolution = "768p"
+        db.add(scene)
+        db.commit()
+        check = generation.scene_generation_preflight(scene, db, phase="video")
+        assert check["ready"], check["errors"]
+        assert check["estimated_video_cost"] == pytest.approx(cost)
+        await generation._run_pipeline(scene, db, test_engine, phase="video")
+        [(path, payload)] = fal_transport["payloads"]
+        assert path == "/minimax/h3-max/lip-sync/image-to-video"
+        assert payload == {"image_url": "https://media.invalid/still.jpg", "audio_url": "https://media.invalid/exact.wav",
+                           "resolution": "768P", "enable_safety_checker": True, "enable_transcription": False}
+        assert db.exec(select(GenerationJob)).one().cost_usd == pytest.approx(cost)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,quality,length,wire_quality,rate,ending", [
+    ("kling-v4-fal", "4K", 30, "4k", .549, True),
+    ("kling-v4-flash-fal", "720p", 20, "720p", .094, False),
+    ("gemini-omni-1.2-flash", "4K", 10, "4k", .2457, True),
+    ("gemini-omni-1.2-flash", "360p", 15, "360p", .0273, False),
+    ("flux-3.1-video", "4K", 20, "2160p", .41, False),
+    ("ltx-2.5-pro", "1080p", 8, "1080p", .17, True),
+])
+async def test_new_fal_frame_adapter(test_engine, tmp_path, fal_transport, monkeypatch, key, quality, length, wire_quality, rate, ending):
+    from app.services import fal_frames
+    monkeypatch.setattr(fal_frames, "validate_media", lambda *args: {"streams": [
+        {"codec_type": "video", "width": 1280, "height": 720, "codec_name": "mjpeg"}
+    ]})
+    monkeypatch.setattr(generation, "_probe_duration", lambda path: length)
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, key, duration=length, chained=True)
+        scene.resolution = quality
+        if ending:
+            target = tmp_path / "end.png"
+            target.write_bytes(b"last frame")
+            scene.target_end_frame_path = str(target)
+        db.add(scene)
+        db.commit()
+        check = generation.scene_generation_preflight(scene, db, phase="video")
+        assert check["ready"], check["errors"]
+        assert check["route"] == "fal-frames" and check["provider"] == "fal"
+        assert check["estimated_video_cost"] == pytest.approx(rate * length)
+        await generation._run_pipeline(scene, db, test_engine, phase="video")
+        assert not fal_transport["slices"]
+        [(path, payload)] = fal_transport["payloads"]
+        assert path == "/" + VIDEO_MODELS[key]["model_id"]
+        assert payload["duration"] == length and payload["resolution"] == wire_quality
+        assert payload["start_image_url" if "kling" in key else "image_url"].endswith("previous.jpg")
+        assert ("end_image_url" in payload) == ending
+        assert "elements" not in payload and "audio_url" not in payload
+        if key == "ltx-2.5-pro":
+            assert payload["fps"] == 24 and not payload["generate_audio"]
+        assert db.exec(select(GenerationJob)).one().cost_usd == pytest.approx(rate * length)
+        assert not json.loads(db.exec(select(SceneAsset)).one().metadata_json)["audio_reference_used"]
+
+
+def test_omni_rejects_long_last_frame(test_engine, tmp_path, fal_transport):
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, "gemini-omni-1.2-flash", duration=11)
+        scene.target_end_frame_path = str(tmp_path / "still.jpg")
+        check = generation.scene_generation_preflight(scene, db, phase="video")
+        assert not check["ready"] and any("10 seconds" in error for error in check["errors"])
+        assert not fal_transport["payloads"] and not fal_transport["uploads"]

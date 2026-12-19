@@ -72,6 +72,17 @@ def test_default_changes_preserve_overrides_and_all_existing_variants(test_engin
             assert (tmp_path / f"original-{index}.mp4").read_bytes() == f"original {index}".encode()
 
 
+def test_kling_project_default_uses_a_frame_even_when_cast_references_are_supported(test_engine, tmp_path):
+    with Session(test_engine) as db:
+        project, (scene, _) = setup_project(db, tmp_path)
+        scene.video_reference_mode = "character"
+        db.add(scene)
+        db.commit()
+        update_project(project.id, ProjectUpdate(default_video_model="kling-o3-standard-fal"), db)
+        assert scene.video_model == "kling-o3-standard-fal"
+        assert scene.video_reference_mode == "frame"
+
+
 def test_explicit_quality_detaches_then_reset_rejoins_defaults(test_engine, tmp_path):
     with Session(test_engine) as db:
         project, (scene, _) = setup_project(db, tmp_path)
@@ -84,6 +95,35 @@ def test_explicit_quality_detaches_then_reset_rejoins_defaults(test_engine, tmp_
         assert (scene.video_model, scene.resolution, scene.video_model_override) == ("seedance-2.0-fast", "720p", False)
         assert persisted_state(db)["assets"] == before_assets
         assert scene.status == "done"
+
+
+def test_bulk_defaults_reset_overrides_and_report_incompatible_scenes(test_engine, tmp_path):
+    with Session(test_engine) as db:
+        project, (short, override) = setup_project(db, tmp_path)
+        project_id = project.id
+        short.audio_end = 3
+        override.image_model_override = True
+        db.add_all([short, override]); db.commit()
+        before = persisted_state(db)
+        result = update_project(project_id, ProjectUpdate(
+            default_image_model="gemini-3-pro-image",
+            default_video_model="seedance-2.5-fal", default_video_resolution="1080p",
+            apply_defaults_to_all_scenes=True,
+        ), db)
+        report = result["defaults_application"]
+        assert report["image_scenes"] == 2 and report["video_scenes"] == 1
+        assert [item["order"] for item in report["skipped_video"]] == [1]
+        assert "3s" in report["skipped_video"][0]["reason"]
+        assert short.video_model == "wan-3.0" and short.video_model_override
+        assert (override.video_model, override.resolution, override.audio_sync_enabled) == ("seedance-2.5-fal", "1080p", True)
+        assert not override.video_model_override
+        assert all(scene.image_model == "gemini-3-pro-image" and not scene.image_model_override
+                   for scene in (short, override))
+        after = persisted_state(db)
+        assert after["assets"] == before["assets"]
+        for old, new in zip(before["scenes"], after["scenes"]):
+            for key in ("audio_start", "audio_end", "video_prompt", "video_path", "target_end_frame_path"):
+                assert old[key] == new[key]
 
 
 def test_incompatible_default_change_is_atomic_even_with_image_change(test_engine, tmp_path):

@@ -1,0 +1,522 @@
+{
+  "checked": "2026-12-18",
+  "sources": [
+    "https://openrouter.ai/api/v1/images/models",
+    "https://openrouter.ai/api/v1/images/models/{id}/endpoints"
+  ],
+  "models": {
+    "google/gemini-nano-banana-3": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 14
+      },
+      "aspects": [
+        "1:1",
+        "1:4",
+        "1:8",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:1",
+        "4:3",
+        "4:5",
+        "5:4",
+        "8:1",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "resolutions": [
+        "1K",
+        "2K",
+        "4K",
+        "8K"
+      ],
+      "qualities": null,
+      "pricing": [
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 3E-05
+        }
+      ]
+    },
+    "black-forest-labs/flux-3-1-image": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 10,
+        "min_edge": 256,
+        "max_pixels": 16777216
+      },
+      "aspects": [
+        "21:9",
+        "2:1",
+        "16:9",
+        "3:2",
+        "7:5",
+        "4:3",
+        "5:4",
+        "1:1",
+        "4:5",
+        "3:4",
+        "5:7",
+        "2:3",
+        "9:16",
+        "1:2",
+        "9:21",
+        "auto"
+      ],
+      "resolutions": [
+        "1K",
+        "1.5K",
+        "2K",
+        "2.5K",
+        "3.5K",
+        "4K"
+      ],
+      "qualities": [
+        "low",
+        "high"
+      ],
+      "pricing": [
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.01125,
+          "variant": "low_1k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.018,
+          "variant": "low_1.5k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.03,
+          "variant": "low_2k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.0495,
+          "variant": "low_2.5k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.06675,
+          "variant": "low_3.5k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.0825,
+          "variant": "low_4k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.0225,
+          "variant": "high_1k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.0315,
+          "variant": "high_1.5k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.045,
+          "variant": "high_2k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.0975,
+          "variant": "high_2.5k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.15225,
+          "variant": "high_3.5k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.21,
+          "variant": "high_4k"
+        }
+      ]
+    },
+    "bytedance-seed/seedream-5-5": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 10
+      },
+      "aspects": [
+        "1:1",
+        "1:2",
+        "2:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "9:19.5",
+        "19.5:9",
+        "9:20",
+        "20:9",
+        "9:21",
+        "21:9",
+        "auto"
+      ],
+      "resolutions": [
+        "1K",
+        "1.5K",
+        "2K"
+      ],
+      "qualities": null,
+      "pricing": [
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.02
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.035,
+          "variant": "high_resolution"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.079,
+          "variant": "ultra_high_resolution"
+        },
+        {
+          "billable": "input_image",
+          "unit": "image",
+          "cost_usd": 0.008
+        }
+      ]
+    },
+    "openai/gpt-image-2.6-sunburst": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 16
+      },
+      "aspects": [
+        "1:1",
+        "3:2",
+        "2:3",
+        "4:3",
+        "3:4",
+        "16:9",
+        "9:16",
+        "21:9",
+        "auto",
+        "4:5",
+        "5:4",
+        "2:1",
+        "1:2",
+        "3:1",
+        "1:3"
+      ],
+      "resolutions": null,
+      "qualities": [
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "pricing": [
+        {
+          "billable": "input_image",
+          "unit": "token",
+          "cost_usd": 8E-06
+        },
+        {
+          "billable": "input_text",
+          "unit": "token",
+          "cost_usd": 5E-06
+        },
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 3E-05
+        }
+      ]
+    },
+    "openai/gpt-image-2.6-flare": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 16
+      },
+      "aspects": [
+        "1:1",
+        "3:2",
+        "2:3",
+        "4:3",
+        "3:4",
+        "16:9",
+        "9:16",
+        "21:9",
+        "auto",
+        "4:5",
+        "5:4",
+        "2:1",
+        "1:2",
+        "3:1",
+        "1:3"
+      ],
+      "resolutions": null,
+      "qualities": [
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "pricing": [
+        {
+          "billable": "input_image",
+          "unit": "token",
+          "cost_usd": 8E-06
+        },
+        {
+          "billable": "input_text",
+          "unit": "token",
+          "cost_usd": 5E-06
+        },
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 3E-05
+        }
+      ]
+    },
+    "x-ai/grok-imagine-image-2.0": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 5
+      },
+      "aspects": [
+        "1:1",
+        "3:4",
+        "4:3",
+        "9:16",
+        "16:9",
+        "2:3",
+        "3:2",
+        "9:19.5",
+        "19.5:9",
+        "9:20",
+        "20:9",
+        "1:2",
+        "2:1",
+        "auto",
+        "21:9",
+        "5:2"
+      ],
+      "resolutions": [
+        "1K",
+        "2K"
+      ],
+      "qualities": [
+        "low",
+        "medium",
+        "auto"
+      ],
+      "pricing": [
+        {
+          "billable": "input_image",
+          "unit": "image",
+          "cost_usd": 0.01
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.04,
+          "variant": "low_1k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.06,
+          "variant": "low_2k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.06,
+          "variant": "medium_1k"
+        },
+        {
+          "billable": "output_image",
+          "unit": "image",
+          "cost_usd": 0.08,
+          "variant": "medium_2k"
+        }
+      ]
+    },
+    "google/gemini-3.1-flash-lite-image": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 14
+      },
+      "aspects": [
+        "1:1",
+        "1:4",
+        "1:8",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:1",
+        "4:3",
+        "4:5",
+        "5:4",
+        "8:1",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "resolutions": [
+        "1K"
+      ],
+      "qualities": null,
+      "pricing": [
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 3E-05
+        }
+      ]
+    },
+    "google/gemini-3.1-flash-image": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 14
+      },
+      "aspects": [
+        "1:1",
+        "1:4",
+        "1:8",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:1",
+        "4:3",
+        "4:5",
+        "5:4",
+        "8:1",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "resolutions": [
+        "512",
+        "1K",
+        "2K",
+        "4K"
+      ],
+      "qualities": null,
+      "pricing": [
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 6E-05
+        }
+      ]
+    },
+    "google/gemini-3-pro-image": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 14
+      },
+      "aspects": [
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "resolutions": [
+        "1K",
+        "2K",
+        "4K"
+      ],
+      "qualities": null,
+      "pricing": [
+        {
+          "billable": "input_image",
+          "unit": "token",
+          "cost_usd": 2E-06
+        },
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 0.00012
+        }
+      ]
+    },
+    "google/gemini-2.5-flash-image": {
+      "input_references": {
+        "type": "range",
+        "min": 0,
+        "max": 3
+      },
+      "aspects": [
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "resolutions": null,
+      "qualities": null,
+      "pricing": [
+        {
+          "billable": "input_image",
+          "unit": "token",
+          "cost_usd": 3E-07
+        },
+        {
+          "billable": "output_image",
+          "unit": "token",
+          "cost_usd": 3E-05
+        }
+      ]
+    }
+  }
+}

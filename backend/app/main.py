@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 
 from app.database import create_db_and_tables
 from app.config import settings
-from app.routers import projects, songs, scenes, generation
+from app.routers import projects, songs, scenes, generation, visual_inputs, reference_generation
 
 
 def _configure_stdio_utf8() -> None:
@@ -103,6 +103,9 @@ def _apply_schema_migrations():
         },
         "generationjob": {
             "request_json": "TEXT",
+        },
+        "scenereference": {
+            "source_generation_job_id": "INTEGER",
         },
     }
     # Columns retired in v1. Old DBs may have them as NOT NULL, which
@@ -257,6 +260,7 @@ def _reset_zombie_scenes():
     from sqlmodel import Session, select, or_, and_
     from app.database import engine as _engine
     from app.models import Character, GenerationJob, Project, Scene, Song
+    from app.services.generation_service import _job_snapshot
 
     transient = {"generating_image", "generating_video"}
     with Session(_engine) as db:
@@ -281,7 +285,10 @@ def _reset_zombie_scenes():
                 )
                 .order_by(GenerationJob.id.desc())
             ).first()
-            if remote_job:
+            if remote_job and _job_snapshot(remote_job).get("route") == "h3-director-audio":
+                s.status = "error"
+                s.error_message = "Backend restarted during the live Director recording. The session may have been billed."
+            elif remote_job:
                 s.status = "error"
                 s.error_message = (
                     "Backend restarted while the provider job was active. "
@@ -325,8 +332,10 @@ def _reset_zombie_scenes():
         ).all()
         failed_jobs = 0
         for job in active_jobs:
+            director_recording = job.provider == "fal" and _job_snapshot(job).get("route") == "h3-director-audio"
             resumable_remote = bool(
-                (job.external_id or (job.provider in ("heygen", "fal") and job.request_json))
+                not director_recording
+                and (job.external_id or (job.provider in ("heygen", "fal") and job.request_json))
                 and job.status == "running"
                 and (
                     (
@@ -340,6 +349,10 @@ def _reset_zombie_scenes():
                 continue
             job.status = "failed"
             job.error = "Backend restarted before this local task completed. Please retry."
+            if director_recording:
+                job.error = "Backend restarted during the live Director recording. The session may have been billed."
+            if job.job_type == "image" and job.request_json and '"reference-image"' in job.request_json:
+                job.error = "Backend restarted during reference generation. A provider charge may have occurred. No new request was submitted; check provider history before generating again."
             job.completed_at = datetime.utcnow()
             db.add(job)
             failed_jobs += 1
@@ -566,6 +579,8 @@ async def storage_get(path: str, request: Request):
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(songs.router,    prefix="/api/songs",    tags=["songs"])
 app.include_router(scenes.router,   prefix="/api/scenes",   tags=["scenes"])
+app.include_router(visual_inputs.router, prefix="/api/scenes", tags=["visual inputs"])
+app.include_router(reference_generation.router, prefix="/api/scenes", tags=["reference images"])
 app.include_router(generation.router, prefix="/api/generation", tags=["generation"])
 
 
@@ -597,18 +612,22 @@ async def list_models():
     from app.services.video_capabilities import video_capability_routes
     with Session(engine) as db:
         inventory = build_video_inventory(db)
-    used_models = {
-        key: {**config, **inventory[key], "routes": video_capability_routes(config)}
+    # A model should be discoverable before its first render. History remains
+    # tied to the exact saved key, including older retired provider routes.
+    video_models = {
+        key: {"provider": "openrouter", "supports_reference_images": False, "pricing": {},
+              **config, **inventory[key], "routes": video_capability_routes(config)}
         for key, config in VIDEO_MODELS.items()
-        if config.get("show_in_catalog") or inventory[key]["history"]["attempts"] or inventory[key]["history"]["video_assets"]
+        if config.get("available", True) and not config.get("standard_unavailable_reason")
     }
-    if "heygen-video-1" in used_models:
-        used_models["heygen-video-1"].update(heygen_prices())
+    if "heygen-video-1" in video_models:
+        video_models["heygen-video-1"].update(heygen_prices())
     return {
         "verified_at": MODEL_CATALOG_VERIFIED_AT,
-        "video": used_models,
+        "video": video_models,
         "image": IMAGE_MODELS,
         "llm": LLM_MODELS,
+        "default_llm_model": settings.default_llm_model,
     }
 
 

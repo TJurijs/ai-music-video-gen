@@ -15,6 +15,12 @@ describe("same-mode comparison filtering", () => {
     expect(matchesCapabilityFilters(combined, { ...filters, provider: "fal", quality: "1080p", duration: 8, last: true })).toBe(true);
     for (const change of [{ provider: "heygen" }, { quality: "480p" }, { duration: 6 }, { audio: true }, { aspect: "21:9" }]) expect(matchesCapabilityFilters(combined, { ...filters, ...change })).toBe(false);
   });
+  it("matches the same displayed format while preserving the provider key", () => {
+    const route = { ...frame, resolutions:["4k"] };
+    expect(matchesCapabilityFilters(route,{...filters,characters:false,quality:"4K"})).toBe(true);
+    expect(comparisonResolution(route,"4K")).toBe("4k");
+  });
+
   it("shows a price resolution actually supported by the route", () => {
     expect(comparisonResolution(frame, "all")).toBe("720p");
     expect(comparisonResolution({ ...frame, resolutions: ["1080p"] }, "all")).toBe("1080p");

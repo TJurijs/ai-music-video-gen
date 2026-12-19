@@ -20,7 +20,11 @@ KEYS = [f"kling-{family}-{tier}-fal" for family in ("v3", "o3") for tier in ("st
 
 
 @pytest.mark.parametrize("key", KEYS)
-def test_catalog_combination_prices_and_payload(key):
+@pytest.mark.asyncio
+async def test_catalog_combination_prices_and_payload(key, test_engine, monkeypatch):
+    from app import database
+    from app.main import list_models
+    monkeypatch.setattr(database, "engine", test_engine)
     config = VIDEO_MODELS[key]
     route, = video_capability_routes(config)
     assert route["firstFrame"] and route["lastFrame"] and route["characterReferences"]
@@ -29,7 +33,9 @@ def test_catalog_combination_prices_and_payload(key):
     payload = build_payload(config, "@Element1 enters", 8, "start", "end", views)
     assert payload == {"prompt": "@Element1 enters", "duration": "8", "start_image_url": "start", "end_image_url": "end", "elements": views, "generate_audio": False, "enable_safety_checker": True, "shot_type": "customize"}
     assert video_cost(key, 60, config["resolutions"][0])[0] == (5.04 if "standard" in key else 6.72)
-    assert config["provider"] == "fal" and config["show_in_catalog"]
+    published = (await list_models())["video"][key]
+    assert config["provider"] == published["provider"] == "fal"
+    assert published["routes"] == [route]
 
 
 def cast_views(db, scene, tmp_path):

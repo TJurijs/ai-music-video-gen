@@ -1,13 +1,13 @@
 "use client";
 import {
-  createContext, useContext, useState, useCallback, useEffect, type ReactNode,
+  createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode,
 } from "react";
 
 // In-app overlay replacement for window.confirm(). Returns a Promise<boolean>
 // so callsites can `if (await confirm(...)) doIt()` exactly like the native API.
 //
 // The provider keeps at most one dialog open at a time; resolving it
-// (Confirm, Cancel, click-outside, or Esc) closes it.
+// (Confirm, Cancel or Esc) closes it.
 
 export type ConfirmOpts = {
   title?: string;
@@ -38,23 +38,22 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     setState(null);
   }, [state]);
 
-  // Esc cancels, Enter confirms. Esc is the universal "dismiss".
+  // A native modal keeps keyboard focus and the confirmation above other dialogs.
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (!state) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); handle(false); }
-      else if (e.key === "Enter") { e.preventDefault(); handle(true); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [state, handle]);
+    const element = dialog.current;
+    if (!state || !element) return;
+    element.showModal();
+    return () => element.close();
+  }, [state]);
 
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
       {state && (
-        <div
-          className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6 animate-in fade-in duration-100"
+        <dialog ref={dialog}
+          onCancel={e => { e.preventDefault(); handle(false); }}
+          className="m-auto w-[calc(100%_-_2rem)] max-w-md rounded-xl bg-transparent p-0 text-white backdrop:bg-black/70 backdrop:backdrop-blur-sm"
           onMouseDown={(e) => { if (e.target === e.currentTarget) handle(false); }}
           role="dialog"
           aria-modal="true"
@@ -62,7 +61,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           aria-describedby="confirm-dialog-message"
         >
           <div
-            className="bg-surface-2 border border-white/10 rounded-xl shadow-2xl max-w-md w-full p-5"
+            className="bg-surface-2 border border-white/10 rounded-xl shadow-2xl max-w-md w-full p-5 max-h-[90dvh] overflow-y-auto"
             onMouseDown={(e) => e.stopPropagation()}
           >
             {state.title && (
@@ -73,14 +72,14 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
             </p>
             <div className="flex justify-end gap-2 mt-5">
               <button
+                type="button" autoFocus
                 onClick={() => handle(false)}
                 className="text-xs px-3 py-1.5 bg-surface-3 hover:bg-surface text-zinc-300 hover:text-white border border-white/10 rounded-md transition-colors"
               >
                 {state.cancelLabel ?? "Cancel"}
               </button>
               <button
-                onClick={() => handle(true)}
-                autoFocus
+                type="button" onClick={() => handle(true)}
                 className={`text-xs px-3 py-1.5 rounded-md font-medium transition-colors ${
                   state.destructive
                     ? "bg-red-500/30 hover:bg-red-500/50 text-red-100 border border-red-500/40"
@@ -91,7 +90,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               </button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
     </ConfirmContext.Provider>
   );

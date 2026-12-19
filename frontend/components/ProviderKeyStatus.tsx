@@ -13,9 +13,15 @@ export default function ProviderKeyStatus() {
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: ["provider-keys"], queryFn: api.providers.status, staleTime: 30_000,
   });
-  return <section aria-labelledby="provider-keys-title" className="mb-8 rounded-xl border border-white/10 bg-surface-1 p-4">
+  const configured = providers.filter(p => data?.[p.id]).length;
+  return <details className="studio-panel mb-5 px-4">
+    <summary className="flex cursor-pointer flex-wrap items-center gap-2 py-3 text-xs text-zinc-400">
+      <KeyRound className="h-4 w-4"/><span className="font-medium text-zinc-200">Provider keys</span>
+      <span className={configured===providers.length?"text-emerald-300":"text-amber-300"}>{error ? "Unavailable" : data ? configured + " of " + providers.length + " configured" : "Checking…"}</span>
+      <span className="ml-auto text-accent">View details</span>
+    </summary>
     <div className="mb-4 flex items-center justify-between gap-3">
-      <h2 id="provider-keys-title" className="flex items-center gap-2 text-sm font-semibold"><KeyRound className="h-4 w-4 text-accent" />API keys</h2>
+      <h2 id="provider-keys-title" className="flex items-center gap-2 text-sm font-semibold">Services</h2>
       <button type="button" onClick={() => refetch()} disabled={isFetching} className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white disabled:opacity-50">
         {isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}Check again
       </button>
@@ -35,6 +41,6 @@ export default function ProviderKeyStatus() {
       })}
     </div>
     {error && <p role="alert" className="mt-3 text-xs text-amber-300">Could not check key status. {(error as Error).message}</p>}
-    <p className="mt-3 text-[11px] text-zinc-500">Shows whether keys are configured. Keys stay on the server; validity and account balance are not checked. After changing backend/.env, restart the backend.</p>
-  </section>;
+    <p className="my-3 text-xs text-zinc-400">Keys stay on the server. This check covers configuration only. After changing backend/.env, restart the backend.</p>
+  </details>;
 }

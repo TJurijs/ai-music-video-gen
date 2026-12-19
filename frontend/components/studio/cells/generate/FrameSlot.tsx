@@ -25,9 +25,8 @@ export default function FrameSlot({
   // Resolution recorded on the displayed asset (e.g. "720p", "1080p").
   // Pulled from the asset's metadata_json. null when missing.
   renderedResolution?: string | null;
-  // Model currently selected for the NEXT generation. Always set. Used to
-  // tell the user what will run if they press the action button.
-  nextModelLabel: string;
+  // Absent if the saved model is no longer offered for new renders.
+  nextModelLabel?: string;
   // Provider the NEXT generation will route through. Always "openrouter"
   // in v1 — kept on the prop for forward compatibility.
   nextProvider?: string | null;
@@ -111,9 +110,9 @@ export default function FrameSlot({
     : activeUrl;
   const chainPlaceholder = isImageSlotChainOverride && !chainedFromUrl;
   return (
-    <div className="bg-surface-3 rounded-xl border border-white/10 p-3 flex flex-col gap-2">
+    <div className="min-w-0 bg-surface-2 rounded-lg border border-white/10 p-3 flex flex-col gap-2.5">
       <div className="text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
-        <span className="font-medium">{title}</span>
+        <span className="text-sm font-semibold text-white">{title}</span>
         <div className="flex flex-wrap items-center gap-2">
           {promptVersions.length > 0 && (
             <button
@@ -126,7 +125,7 @@ export default function FrameSlot({
                   : `${promptVersions.length} prompt versions — click to view history & pick active`
               }
             >
-              <FileText className="w-2.5 h-2.5" />
+              <FileText className="w-3.5 h-3.5" />
               Prompt{promptVersions.length > 1 && <span>({promptVersions.length})</span>}
             </button>
           )}
@@ -137,7 +136,7 @@ export default function FrameSlot({
               className="flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover"
               title={`${variantCount} ${assetType} variants — click to pick which is active`}
             >
-              <Layers className="w-2.5 h-2.5" />
+              <Layers className="w-3.5 h-3.5" />
               Versions ({variantCount})
             </button>
           )}
@@ -149,7 +148,7 @@ export default function FrameSlot({
               title={onDownloadLabel || "Download"}
               aria-label={onDownloadLabel || `Download ${assetType}`}
             >
-              <Download className="w-2.5 h-2.5" />
+              <Download className="w-3.5 h-3.5" />
             </a>
           )}
           {onUpload && (
@@ -169,11 +168,11 @@ export default function FrameSlot({
                   e.target.value = "";  // reset so re-selecting the same file fires onChange again
                 }}
               />
-              <Upload className="w-2.5 h-2.5" />
+              <Upload className="w-3.5 h-3.5" />
               {uploading ? "Uploading…" : "Upload"}
             </label>
           )}
-          {activeAsset && (
+          {activeAsset && !isImageSlotChainOverride && (
             <button
               onClick={async () => {
                 if (await confirm({
@@ -192,13 +191,13 @@ export default function FrameSlot({
               aria-label={`Delete the current ${assetType}`}
               disabled={disabled}
             >
-              <Trash2 className="w-2.5 h-2.5" />
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
       </div>
       <button type="button"
-        className={`relative aspect-video bg-surface-2 rounded overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        className={`relative aspect-video bg-black/50 rounded-md overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           displayUrl ? "cursor-zoom-in" : ""
         }`}
         onClick={displayUrl ? onOpenLightbox : undefined}
@@ -206,11 +205,12 @@ export default function FrameSlot({
         aria-label={assetType === "video" ? `Preview scene ${scene.order} video` : `View scene ${scene.order} image`}
         disabled={!displayUrl}
       >
+        {displayUrl && assetType === "video" && <span className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-md bg-black/70 px-2.5 py-1.5 text-xs font-medium text-white">▶ Preview with song</span>}
         {displayUrl ? (
           assetType === "image" ? (
-            <img src={displayUrl} className="w-full h-full object-cover" alt="" />
+            <img src={displayUrl} className="w-full h-full object-contain" alt="" />
           ) : (
-            <video src={displayUrl} className="w-full h-full object-cover" muted loop playsInline preload="metadata"
+            <video src={displayUrl} className="w-full h-full object-contain" muted loop playsInline preload="metadata"
               onMouseEnter={(e) => { e.currentTarget.play().catch(() => undefined); }}
               onMouseLeave={(e) => e.currentTarget.pause()} />
           )
@@ -225,8 +225,8 @@ export default function FrameSlot({
             </span>
           </div>
         ) : (
-          <div className="w-full h-full flex items-center justify-center text-zinc-700">
-            {assetType === "image" ? <ImageIcon className="w-5 h-5" /> : <Video className="w-5 h-5" />}
+          <div className="w-full h-full flex flex-col gap-2 items-center justify-center text-zinc-500">
+            {assetType === "image" ? <ImageIcon className="w-5 h-5" /> : <Video className="w-5 h-5" />}<span className="text-xs">{assetType==="image" ? "Choose or generate a still" : "Video preview"}</span>
           </div>
         )}
         {isImageSlotChainOverride && (
@@ -250,32 +250,33 @@ export default function FrameSlot({
           </span>
         ) : renderedWithLabel ? (
           <>
-            <span className="text-zinc-600">rendered with </span>
+            <span className="text-zinc-400">Current · </span>
             <span className="text-zinc-300">{renderedWithLabel}</span>
             {renderProviderChip(renderedProvider)}
             {renderResolutionChip(renderedResolution)}
           </>
         ) : (
-          <span className="italic text-zinc-600">not generated yet</span>
+          <span className="italic text-zinc-400">No version selected</span>
         )}
       </div>
       {/* Line 2: model staged for the NEXT generation. Reads as the FUTURE:
           "this is what will run if you press the button". Highlighted when it
           differs from what produced the on-screen asset so a staged switch
           is visually obvious. */}
-      {!isImageSlotChainOverride && (() => {
+      {!isImageSlotChainOverride && nextModelLabel && (() => {
         const isChange =
-          !!renderedWithLabel && renderedWithLabel !== nextModelLabel;
+          !!renderedWithLabel && (renderedWithLabel !== nextModelLabel || (renderedProvider && renderedProvider !== nextProvider) || (renderedResolution && renderedResolution !== nextResolution));
+        if (renderedWithLabel && !isChange) return null;
         return (
           <div
             className="text-[11px] truncate"
             title={`The next generation uses ${nextModelLabel}. Change model, length and quality in Settings & inputs.`}
           >
-            <span className="text-zinc-600">{renderedWithLabel ? "next " : "will use "}</span>
+            <span className="text-zinc-400">{renderedWithLabel ? "Next · " : "Selected · "}</span>
             <span
               className={
                 isChange
-                  ? "text-fuchsia-300 font-medium"
+                  ? "text-zinc-200 font-medium"
                   : "text-zinc-300"
               }
             >
@@ -283,16 +284,11 @@ export default function FrameSlot({
             </span>
             {renderProviderChip(nextProvider)}
             {renderResolutionChip(nextResolution)}
-            {isChange && (
-              <span className="ml-1 text-[8px] uppercase tracking-wide text-fuchsia-400/80">
-                · staged change
-              </span>
-            )}
           </div>
         );
       })()}
       {inputSummary}
-      <div>
+      <div className="mt-auto pt-1">
         {actionButton}
       </div>
       {showGallery && (

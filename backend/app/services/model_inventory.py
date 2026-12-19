@@ -37,7 +37,10 @@ def _aliases() -> list[tuple[str, str]]:
         name = re.sub(r"\s*\([^)]*\)\s*$", "", model.get("name", ""))
         if name:
             aliases.append((name.casefold(), key))
-    return sorted(set(aliases), key=lambda entry: -len(entry[0]))
+    # An old snapshot can predate today's separate provider key (Wan 2.7).
+    # Break duplicate slug ties in original catalog order, never set hash order.
+    # New snapshots carry an exact model_key which is looked up first.
+    return sorted(dict.fromkeys(aliases), key=lambda entry: -len(entry[0]))
 
 
 def _resolve_model(value: str | None, aliases: list[tuple[str, str]]) -> str | None:

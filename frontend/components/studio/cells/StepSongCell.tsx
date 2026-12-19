@@ -1,5 +1,6 @@
 "use client";
-import { useState, useRef } from "react";
+import AssistantPicker, { useAssistant } from "@/components/studio/AssistantPicker";
+import { useEffect, useState, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Upload, Sparkles, Loader2, Music, Trash2, Activity, BookOpen, RotateCcw, AlertCircle } from "lucide-react";
 import { api } from "@/lib/api";
@@ -7,10 +8,12 @@ import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project, Song, TranscriptionWord, ThemeAnalysis } from "@/lib/types";
 import ModelTag from "../ModelTag";
 
-export default function StepSongCell({ project, song }: { project: Project; song?: Song }) {
+export default function StepSongCell({ project, song, onDirtyChange }: { project: Project; song?: Song; onDirtyChange: (dirty: boolean) => void }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const { modelId } = useAssistant(project.id);
   const fileRef = useRef<HTMLInputElement>(null);
+  const playerRef = useRef<HTMLAudioElement>(null);
   const [tab, setTab] = useState<"upload" | "generate">("upload");
   const [meta, setMeta] = useState({ title: "", artist: "" });
   const [genForm, setGenForm] = useState({
@@ -21,12 +24,12 @@ export default function StepSongCell({ project, song }: { project: Project; song
   const refresh = () => qc.invalidateQueries({ queryKey: ["project", project.id] });
 
   const upload = useMutation({
-    mutationFn: (file: File) => api.songs.upload(project.id, meta.title || file.name.replace(/\.[^.]+$/, ""), meta.artist, file),
+    mutationFn: (file: File) => api.songs.upload(project.id, meta.title || file.name.replace(/\.[^.]+$/, ""), meta.artist, file, modelId),
     onSuccess: refresh,
   });
 
   const generate = useMutation({
-    mutationFn: () => api.songs.generate({ project_id: project.id, ...genForm }),
+    mutationFn: () => api.songs.generate({ project_id: project.id, ...genForm, llm_model: modelId }),
     onSuccess: refresh,
   });
 
@@ -36,11 +39,14 @@ export default function StepSongCell({ project, song }: { project: Project; song
   });
 
   const retryAnalysis = useMutation({
-    mutationFn: () => api.songs.analyze(song!.id),
+    mutationFn: () => api.songs.analyze(song!.id, modelId),
     onSuccess: refresh,
   });
 
   const formError = upload.error || generate.error;
+  const dirty = !song && !!(meta.title || meta.artist || genForm.description || genForm.style_tags || genForm.lyrics);
+  useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
   if (!song) {
     return (
@@ -55,6 +61,7 @@ export default function StepSongCell({ project, song }: { project: Project; song
           ))}
         </div>
 
+        <AssistantPicker projectId={project.id} label="Lyrics & theme analysis" />
         {tab === "upload" ? (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
@@ -151,6 +158,7 @@ export default function StepSongCell({ project, song }: { project: Project; song
   );
 
   const words = parseJsonArray<TranscriptionWord>(song.transcription_json);
+  const manualTiming = words.some(word => word.timing_source === "manual mix estimate");
 
   return (
     <div className="space-y-4 pt-4">
@@ -182,6 +190,7 @@ export default function StepSongCell({ project, song }: { project: Project; song
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            {canRetry && <AssistantPicker projectId={project.id} label="Lyrics & theme analysis" disabled={retryAnalysis.isPending} />}
             {canRetry && (
               <button
                 onClick={() => retryAnalysis.mutate()}
@@ -220,21 +229,23 @@ export default function StepSongCell({ project, song }: { project: Project; song
 
           {/* Model attribution */}
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-zinc-500">
-            {song.source === "suno" && <ModelTag label="Music" model="Suno V5.5 (sunoapi.org)" />}
-            {song.source === "upload" && <ModelTag label="Source" model="Uploaded MP3" />}
+            {song.source === "suno" && <ModelTag label="Music" model="Suno" />}
+            {song.source === "upload" && <ModelTag label="Source" model="Uploaded audio" />}
             <ModelTag label="Beats / key" model="librosa (local)" hint="Beat detection, BPM, key, sectioning run locally — no API cost" />
             <ModelTag
               label="Lyrics"
-              model={words.length > 0 ? "fal-ai/whisper (word timestamps)" : "Gemini 2.5 Flash (no timestamps)"}
-              hint={words.length > 0
+              model={manualTiming ? "Timed by ear" : words.length > 0 ? "fal-ai/whisper (word timestamps)" : "Text only · no timestamps"}
+              hint={manualTiming ? "Approximate vocal cues from the full mix" : words.length > 0
                 ? "Word-level timestamps via fal-ai/whisper — drives scene-to-lyric alignment"
-                : "Lyrics text only via OpenRouter chat completions — no per-word timing"}
+                : "This song has no individual word timings"}
             />
-            {song.theme_analysis && <ModelTag label="Theme" model="Claude Sonnet 4.5" hint="Reads lyrics → theme, narrative, mood, visual world" />}
+            {song.theme_analysis && !manualTiming && <ModelTag label="Theme" model="OpenRouter" hint="Reads lyrics → theme, narrative, mood, visual world" />}
           </div>
 
+          <p className="text-xs leading-relaxed text-zinc-400">Your original track plays in the export. Choose a song input in a scene to send that section to a compatible video model for performance timing.</p>
           {song.file_url && (
             <audio
+              ref={playerRef}
               controls
               className="w-full h-9 rounded-lg [&::-webkit-media-controls-panel]:bg-surface-2"
               src={song.file_url}
@@ -284,7 +295,7 @@ export default function StepSongCell({ project, song }: { project: Project; song
                 <span>Transcription · {song.lyrics.length} chars</span>
                 {words.length > 0 && (
                   <span className="text-[10px] text-accent font-mono">
-                    {words.length} words timestamped ({words[0]?.start?.toFixed(1)}s–{words[words.length - 1]?.end?.toFixed(1)}s)
+                    {words.length} timed words · {fmt(words[0].start)}–{fmt(words[words.length - 1].end)} of {fmt(song.duration ?? 0)}
                   </span>
                 )}
                 {words.length === 0 && (
@@ -298,11 +309,13 @@ export default function StepSongCell({ project, song }: { project: Project; song
                       Click any word to seek the audio above. Timestamps drive scene-to-lyric alignment in planning.
                     </p>
                     <div className="flex flex-wrap gap-x-1 gap-y-1.5 leading-relaxed">
-                      {words.map((w, i) => (
+                      {words.map((w, i) => [
+                        w.speaker && (i === 0 || w.speaker !== words[i-1].speaker || w.start - words[i-1].end > 1) &&
+                          <span key={`voice-${i}`} className="w-full pt-1.5 text-[11px] font-medium text-accent">{w.speaker} · {fmt(w.start)}</span>,
                         <button
                           key={i}
                           onClick={() => {
-                            const audio = document.querySelector("audio") as HTMLAudioElement | null;
+                            const audio = playerRef.current;
                             if (audio) {
                               audio.currentTime = w.start;
                               audio.play().catch(() => {});
@@ -315,8 +328,8 @@ export default function StepSongCell({ project, song }: { project: Project; song
                           <span className="text-[8px] text-zinc-600 ml-0.5 align-top group-hover/word:text-accent/70">
                             {w.start.toFixed(1)}
                           </span>
-                        </button>
-                      ))}
+                        </button>,
+                      ])}
                     </div>
                   </>
                 ) : (
