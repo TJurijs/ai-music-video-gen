@@ -1,4 +1,7 @@
-# Video model review · 18 December 2026
+# Archived video model review · 18 December 2026
+
+This records earlier provider research. Several models below have since
+retired from the studio. Use the [current model guide](MODEL_CATALOG.md) for new work.
 
 The studio lists one row per model and lets you select an input mode. Read
 the provider, supported lengths, references and price in that mode together.
@@ -10,7 +13,7 @@ computed by `backend/app/services/video_capabilities.py`.
 | What the shot needs | Connected choices | What to provide |
 |---|---|---|
 | Continue a shot with a planned ending | Wan 3.0, HappyWan, Grok 1.5, Seedance 2.x, MiniMax H3 Max or Veo 3.1 through OpenRouter | A first frame or a previous clip’s final frame. Add a last frame if needed. Put the cast in the stills. |
-| Compose the shot around portraits or locations | HappyWan and Prime, Wan 3.0, Grok 1.5 or Seedance 2.x through OpenRouter, or HeyGen directly | Choose reference mode. Supply images or name characters with active portraits. Turn off chaining. |
+| Compose the shot around portraits or locations | HappyWan and Prime, Wan 3.0, Grok 1.5 or Seedance 2.x through OpenRouter | Choose reference mode. Supply images or name characters with active portraits. Turn off chaining. |
 | Show a character entering an established shot | Kling O3 through fal | First frame plus a single portrait or multi-view Element. An optional ending frame is available. The studio supports up to 4 combined inputs, including at most 3 Elements. |
 | Keep a visible cast consistent in a planned shot | Kling 3.0 through fal | First frame and up to 3 Elements. Each needs a front view and 1–3 other views. A last frame is optional. |
 | Drive a performance with the song, including an ending target | Wan 2.7 or H3 Max through fal, 2–15s. H3 Max Director for longer shots | First frame, optional last frame and the scene’s song excerpt. Check the rendered join and vocal timing. Director bills at least 60 seconds per session. |
@@ -18,7 +21,7 @@ computed by `backend/app/services/video_capabilities.py`.
 | Animate one singer from a portrait | H3 Max Lip Sync through fal | One still and 5–900 seconds of song. The endpoint accepts no camera or motion prompt. Use a single visible face. Clips longer than 15s cost 20% more across the whole duration. |
 | Test a short performance | H3 Max Turbo through fal | A 2–15s song excerpt, first still and optional last still. The 1080p option refines a 768p source. |
 | Use the song and two composition guides | Seedance 2.6, 2.5 or 2.5 Flash through fal | A first still and optional ending still. These are instructions for composition and may differ from the actual first and last frames. |
-| Use the song alongside a cast and setting | HappyWan and Prime, Wan 3.0 or Seedance 2.0 through fal, or HeyGen directly | The first image counts toward the reference limit. A chained frame also counts as a reference. The model chooses the opening composition. |
+| Use the song alongside a cast and setting | HappyWan and Prime, Wan 3.0 or Seedance 2.0 through fal | The first image counts toward the reference limit. A chained frame also counts as a reference. The model chooses the opening composition. |
 
 The studio sends one excerpt from the project song when song input is
 enabled. `audioRole` distinguishes target audio (`drive`) from a looser
@@ -58,7 +61,7 @@ Editing, upscaling and avatar services require different input contracts.
 The Planning assistant and compact text selectors share a per-plan browser
 preference. It covers prompts, continuation from a previous frame, visual
 style, character suggestions and revisions, and lyric theme analysis.
-Transcription, music generation and the image and video models are separate.
+Transcription, image generation and video generation use separate models.
 OpenRouter's [chat catalog](https://openrouter.ai/api/v1/models) lists the
 input and output rates, image inputs and JSON support. The studio offers
 Gemini Helium and Gemini 4 Neon, Hydrogen, Argon and Carbon alongside the
@@ -93,8 +96,7 @@ plan. The default stays Gemini 3 Flash Preview unless configured differently.
   [H3 Max](https://fal.ai/models/minimax/h3-max/image-to-video/api) and
   [Director](https://fal.ai/models/minimax/h3-max/director) have separate fal
   contracts. The studio supports 5–900s for Director. Review the minimum charge
-  even on short tests. [HeyGen](https://developers.heygen.com/docs/reference/create-heygen-video)
-  remains limited to 5–15s with prompt rewriting disabled.
+  even on short tests.
 
 OpenRouter no longer listed the prior Kling 3.0, Seedance 1.5 Pro and Wan 2.7
 models at review time. Their historical IDs remain readable. Changing a model

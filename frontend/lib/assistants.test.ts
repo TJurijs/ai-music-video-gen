@@ -5,14 +5,15 @@ import { matchesCapabilityFilters, modeLabel } from "./modelComparison";
 import type { VideoCapabilities, VideoModel } from "./types";
 
 const current = { name: "Gemini Helium", model_id: "google/gemini-helium", input_per_million: 1.5, output_per_million: 7.5 };
-const original = { name: "Gemini 3 Flash", model_id: "google/gemini-3-flash-preview" };
+const original = { name: "Gemini 3.5 Flash Lite", model_id: "google/gemini-3.5-flash-lite" };
 const models = { llm: { helium: current, flash: original }, video: {}, image: {} };
 
 test("assistant selection preserves the configured default and passes a full model id", () => {
   expect(resolveAssistant(models, "").active).toEqual(original);
   expect(resolveAssistant(models, current.model_id).active).toEqual(current);
   expect(resolveAssistant({ ...models, default_llm_model: current.model_id }, "").active).toEqual(current);
-  expect(resolveAssistant({ ...models, llm: { helium: { ...current, available: false }, flash: original } }, current.model_id).active).toEqual(original);
+  expect(resolveAssistant({ ...models, llm: { helium: { ...current, available: false }, flash: original } }, current.model_id).active).toBeUndefined();
+  expect(resolveAssistant(models, "google/gemini-3-flash-preview").active).toBeUndefined();
   expect(assistantRates(current)).toContain("$7.5 out");
 });
 

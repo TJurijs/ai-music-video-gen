@@ -460,12 +460,12 @@ export default function SceneGenRow({
           onDismissed={onRefresh}
         />
       )}
-      {!isRunning && !settingsDirty && !resumable && videoBlockedReason && !!models && (
+      {!isRunning && !settingsDirty && !resumable && videoBlockedReason && !!models && (!hasVideo || videoModelCfg) && (
         <div className="mx-3 mt-2 rounded-md border border-amber-700/40 bg-amber-900/20 px-2.5 py-2 text-[11px] text-amber-300">
           <span className="font-medium">{hasVideo ? "Before regenerating" : "Next step"} · </span>{videoBlockedReason}
         </div>
       )}
-      {!isRunning && imageUnavailable && models && <p className="mx-3 mt-2 rounded-md border border-amber-700/40 px-2.5 py-2 text-xs text-amber-300">{overLimit ? `The still has ${stillCount} references and this model allows ${stillLimit}. Reduce the references or change the model.` : stillModel?.unavailable_reason || "The selected image model is unavailable."} Choose a different still image model in Settings & inputs.</p>}
+      {!isRunning && !settingsDirty && imageUnavailable && models && (!hasImage || stillModel) && <p className="mx-3 mt-2 rounded-md border border-amber-700/40 px-2.5 py-2 text-xs text-amber-300">{overLimit ? `The still has ${stillCount} references and this model allows ${stillLimit}. Reduce the references or change the model.` : stillModel?.unavailable_reason || "The selected still model has retired."} Choose a different still image model in Settings & inputs.</p>}
       {resumable && <p className="mx-3 mt-2 rounded-md border border-sky-700/40 bg-sky-900/15 px-2.5 py-2 text-xs text-sky-200">A submitted video job can be resumed. Check its result before starting another render.</p>}
       {checkingPreflight && <p role="status" className="mx-3 mt-2 text-xs text-zinc-400">Checking settings and estimated cost…</p>}
       {actionError && (
@@ -606,7 +606,7 @@ export default function SceneGenRow({
             try { return asset.metadata_json ? JSON.parse(asset.metadata_json).provider || "openrouter" : "openrouter"; }
             catch { return "openrouter"; }
           })()}
-          nextModelLabel={models?.image?.[scene.image_model]?.name || scene.image_model}
+          nextModelLabel={stillModel?.name}
           nextProvider="openrouter"
           renderedResolution={null}
           nextResolution={null}

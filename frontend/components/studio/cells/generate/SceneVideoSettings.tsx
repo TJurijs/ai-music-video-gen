@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Loader2, SlidersHorizontal } from "lucide-react";
 import ModelsButton from "../../ModelsButton";
-import { describeRoute, lengthLabel, modeLabel } from "@/lib/modelComparison";
+import { ImageModelOptions, VideoModelOptions } from "../../ModelOptions";
+import { describeRoute, lengthLabel, modeLabel, routeRole, suggestedRoute } from "@/lib/modelComparison";
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { isSceneBusy } from "@/lib/generationView";
@@ -44,8 +45,6 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
   const [endFrameSaving, setEndFrameSaving] = useState(false);
   const submissionLock = useRef(false);
   const model = models.video[modelKey];
-  const wanWithSong = !model && modelKey === "wan-2.7" && scene.audio_sync_enabled
-    && models.video["wan-2.7-fal"] && models.video["wan-2.7-fal"].available !== false;
   const audio = usesSongAudio(model, songSync);
   const capabilities = videoCapabilities(model, audio, referenceMode);
   const lastFrameTooLong = !!capabilities.endFrameMaxSeconds && length > capabilities.endFrameMaxSeconds;
@@ -55,9 +54,11 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
   const qualities = capabilities.resolutions;
   const previousScene = project?.scenes?.find(candidate => candidate.order === scene.order - 1);
   const timingChanged = Math.abs(length - savedLength) > 0.001;
-  const dirty = imageKey !== savedImageKey || modelKey !== scene.video_model || timingChanged || quality !== scene.resolution
+  const videoDirty = modelKey !== scene.video_model || timingChanged || quality !== scene.resolution
     || audio !== savedAudio || referenceMode !== savedMode || chainFromPrevious !== !!scene.chain_from_prev
     || useDefaults !== (scene.video_model_override === false) || JSON.stringify(elements) !== savedElements;
+  const imageDirty = imageKey !== savedImageKey;
+  const dirty = imageDirty || videoDirty;
   const laterScenes = (project?.scenes || []).filter(candidate => candidate.order > scene.order);
   const affectedScenes = [scene, ...laterScenes];
   const affectedVideos = affectedScenes.filter(candidate => candidate.video_url).length;
@@ -82,10 +83,11 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
     : model?.fal_kling_mode === "o3" && combinedElementCount + individualReferenceCount > 4 ? "This O3 workflow accepts up to 4 Elements and individual reference images total."
     : refsOverLimit ? `${referencesUsed} video reference images selected; this mode accepts ${referenceLimit}. Set some to Still only or remove them.`
     : null;
-  const validation = scene.target_end_frame_url && !capabilities.lastFrame ? "Cancel changes, remove the saved last frame, then switch modes. Or choose a mode with a last frame."
-    : scene.target_end_frame_url && lastFrameTooLong ? "Shorten to " + capabilities.endFrameMaxSeconds + "s or remove the last frame."
+  const validation = imageDirty && !videoDirty ? null
     : !model ? "Choose an available video model."
     : model.available === false ? model.unavailable_reason || "This model is unavailable."
+    : scene.target_end_frame_url && !capabilities.lastFrame ? "Cancel changes, remove the saved last frame, then switch modes. Or choose a mode with a last frame."
+    : scene.target_end_frame_url && lastFrameTooLong ? "Shorten to " + capabilities.endFrameMaxSeconds + "s or remove the last frame."
     : !routes.some(route=>route.mode===capabilities.mode) ? "Choose an available input mode."
     : chainFromPrevious && !previousScene ? "Use this scene’s still. There is no preceding scene."
     : referenceValidation ? referenceValidation
@@ -124,8 +126,7 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
     const next = models.video[key];
     if (!next) return;
     const available = videoCapabilityRoutes(next);
-    const route = available.find(item=>item.mode===capabilities.mode)
-      || available.find(item=>item.mode==="frame") || available[0];
+    const route = suggestedRoute(next, available, capabilities.mode);
     if (route) chooseRoute(key,route);
   };
   const restoreDefaults = () => {
@@ -162,10 +163,13 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
         if (!ok) return;
       }
       const settings = {
-        ...(useDefaults ? { video_model_override: false } : { video_model_override: true, video_model: modelKey, resolution: quality, audio_sync_enabled: audio }),
-        video_reference_mode: referenceMode, chain_from_prev: chainFromPrevious,
-        ...(model?.fal_kling_mode ? { kling_elements: elements } : {}),
-        ...(imageKey !== savedImageKey ? { image_model_override: imageKey !== "default", ...(imageKey !== "default" ? { image_model: imageKey } : {}) } : {}),
+        ...(imageDirty ? { image_model_override: imageKey !== "default", ...(imageKey !== "default" ? { image_model: imageKey } : {}) } : {}),
+        // A retired video selection must not prevent an independent still change.
+        ...(videoDirty ? {
+          ...(useDefaults ? { video_model_override: false } : { video_model_override: true, video_model: modelKey, resolution: quality, audio_sync_enabled: audio }),
+          video_reference_mode: referenceMode, chain_from_prev: chainFromPrevious,
+          ...(model?.fal_kling_mode ? { kling_elements: elements } : {}),
+        } : {}),
       };
       if (timingChanged) await api.scenes.updateTiming(scene.id, { ...settings, duration: length });
       else await api.scenes.update(scene.id, settings);
@@ -192,7 +196,7 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
         <span className="shrink-0 font-semibold">Settings & inputs</span><ChevronDown className={`h-3 w-3 shrink-0 ${expanded?"rotate-180":""}`}/>
         <span className="truncate">{model?.name || modelKey}</span>
       </button>
-      <span className="text-zinc-400">{model ? provider : "Legacy selection"} · {length}s · {quality}</span>
+      <span className="text-zinc-400">{model ? provider : "Retired model"} · {length}s · {quality}</span>
       <span className="min-w-0 truncate text-zinc-400">{model ? routeName : "Choose a model for new renders"}</span>
       <span className="ml-auto flex items-center gap-2">
         {dirty || endFrameDirty ? <span className="text-amber-300">Unsaved</span> : <span className="text-zinc-400">{useDefaults?"Project default":"Override"}</span>}
@@ -208,8 +212,7 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
             <ModelsButton compact project={project} sceneLength={length} onPickVideo={chooseRoute} disabled={locked}/>
           </div>
           <select aria-label={`Video model for scene ${scene.order}`} className={selectClass} value={modelKey} disabled={locked} onChange={event=>selectModel(event.target.value)}>
-            {!model && <option value={modelKey} disabled>{modelKey} · saved model</option>}
-            {Object.entries(models.video).map(([key,item])=><option key={key} value={key} disabled={item.available===false}>{item.name.replace(/( · fal| \(fal\))$/,"")} · {Array.from(new Set(videoCapabilityRoutes(item).map(r=>videoProviderLabel(r.provider)))).join(" / ")}{item.available===false?" · unavailable":""}</option>)}
+            <VideoModelOptions models={models} selected={modelKey} />
           </select>
         </div>
         <label><span className="studio-label">Length · sec</span>
@@ -229,15 +232,13 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
         <div className="col-span-2 min-w-0 md:col-span-1">
           <div className="studio-label flex justify-between"><span>Still image</span><ModelsButton compact modelsKind="image" disabled={locked} onPickImage={setImageKey}/></div>
           <select aria-label={`Image model for scene ${scene.order}`} className={selectClass} value={imageKey} disabled={locked} onChange={event=>setImageKey(event.target.value)}>
-            <option value="default">Default · {models.image[project?.default_image_model || scene.image_model]?.name || project?.default_image_model || scene.image_model}</option>
-            {imageKey!=="default" && !models.image[imageKey] && <option value={imageKey}>{imageKey} · unavailable</option>}
-            {Object.entries(models.image).map(([key,item])=><option key={key} value={key} disabled={item.available===false}>{item.name}{item.available===false?" · unavailable":""}</option>)}
+            <ImageModelOptions models={models} selected={imageKey} defaultKey={project?.default_image_model || scene.image_model} />
           </select>
         </div>
       </div>
       {!model && <div className="mt-3 rounded-lg bg-surface-2 p-3 text-xs leading-relaxed text-zinc-300">
-        This saved model is no longer listed for new renders. Choosing another model leaves saved clips and images unchanged.
-        {wanWithSong && <button type="button" className="ml-2 text-accent" disabled={locked} onClick={()=>selectModel("wan-2.7-fal")}>Select Wan 2.7 on fal with song</button>}
+        This video model has retired. Choosing another model leaves saved clips and images unchanged.
+        {scene.target_end_frame_url && <button type="button" className="ml-2 text-accent" aria-expanded={endPanelVisible} onClick={()=>togglePanel("end")}>Manage saved last frame</button>}
       </div>}
       {model && <>
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -249,7 +250,7 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
         <button type="button" className="ml-auto text-xs text-zinc-300 underline decoration-zinc-600 underline-offset-4" aria-expanded={inputPanel==="help"} onClick={()=>togglePanel("help")}>Limits & help</button>
         {project?.default_video_model && !useDefaults && <button type="button" disabled={locked || !models.video[project.default_video_model]} onClick={restoreDefaults} className="ml-2 text-xs text-accent disabled:opacity-40">Use video defaults</button>}
       </div>
-      <p className="mt-2 text-xs leading-relaxed text-zinc-400">{lengthLabel(durations)} · {describeRoute(capabilities)}. {capabilities.audioReference ? "The model receives this song excerpt, including any vocals." : routes.some(r=>r.audioReference) ? "Select a song mode to send audio." : "Song added at export."}</p>
+      <p className="mt-2 text-xs leading-relaxed text-zinc-400">{routeRole(model, capabilities) && routeRole(model, capabilities) + " · "}{lengthLabel(durations)} · {describeRoute(capabilities)}. {capabilities.audioReference ? "The model receives this song excerpt, including any vocals." : routes.some(r=>r.audioReference) ? "Select a song mode to send audio." : "Song added at export."}</p>
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
         <div className="min-w-0 rounded-lg border border-white/10 bg-surface-2 p-2.5">
           <div className="flex items-center justify-between gap-1"><span className="font-medium">{sourceLabel}</span>{opening && !noOpening && <img alt="" src={opening} className="h-5 w-8 rounded object-cover"/>}</div>

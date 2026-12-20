@@ -74,7 +74,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 // ---------------------------------------------------------------------------
 export const api = {
   providers: {
-    status: () => request<{ openrouter: boolean; heygen: boolean; fal: boolean }>("/providers"),
+    status: () => request<{ openrouter: boolean; fal: boolean }>("/providers"),
   },
   projects: {
     list: () => request<Project[]>("/projects"),
@@ -172,17 +172,6 @@ export const api = {
       if (!res.ok) throw await responseError(res);
       return res.json();
     },
-    generate: (data: {
-      project_id: number;
-      title?: string;
-      artist?: string;
-      description: string;
-      style_tags?: string;
-      lyrics?: string;
-      instrumental?: boolean;
-      source: "suno";
-      llm_model?: string;
-    }) => request<Song>("/songs/generate", { method: "POST", body: JSON.stringify(data) }),
   },
 
   // ---------------------------------------------------------------------------

@@ -232,7 +232,7 @@ async def run_reference_image(job_id: int):
                 prompt += "\nAttached guide images, in order:\n" + "\n".join(f"Image {i}: {guide['label']}" for i, guide in enumerate(snapshot["guides"], 1))
             submitted = True
             result = await openrouter.generate_image(prompt, model=snapshot["image_model"],
-                reference_image_paths=paths, aspect_ratio=snapshot["aspect_ratio"], allow_text_retry=False)
+                reference_image_paths=paths, aspect_ratio=snapshot["aspect_ratio"])
             # Persist billing and original bytes before decoding; a bad response must not erase a charge.
             job.external_id = result.generation_id
             if result.cost_usd is not None:

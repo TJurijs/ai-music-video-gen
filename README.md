@@ -57,6 +57,17 @@ The servers bind to loopback by default. The app has no user authentication, so
 do not expose either port to a network without adding an authenticated reverse
 proxy and reviewing the API threat model.
 
+## CLI and assistant tools
+
+Start the studio, then run `.\studio.cmd projects` on Windows or
+`python3 studio.py projects` on macOS and Linux. Use a plan version ID and the
+scene numbers displayed in Generate. `preflight` checks readiness and estimates
+cost without starting renders.
+
+The same commands are available through the project MCP settings for Codex and
+Claude Code. See the [CLI and MCP guide](docs/STUDIO_TOOLS.md) for examples,
+the inspection-only mode, and how to set a render budget.
+
 ## Configuration
 
 Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`.
@@ -65,22 +76,24 @@ Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`.
 |---|---|
 | `OPENROUTER_API_KEY` | LLM planning, image generation, and OpenRouter video routes |
 | `FAL_API_KEY` | fal video/audio-reference routes and word-level transcription |
-| `HEYGEN_API_KEY` | Direct HeyGen Video 1 generation, including image and song references |
-| `SUNO_API_KEY` | Song generation |
 | `STORAGE_DIR` | Optional generated-media location |
 | `PUBLIC_BASE_URL` | Optional backend URL used in asset links |
 
 Open **Models** from Projects or the studio header. Select the inputs you
-need together to see compatible provider modes. The [video model guide](docs/VIDEO_MODELS_2026_12.md)
-covers frame anchors, composition guides, cast references and song input.
+need together to see compatible provider modes. The [model guide](docs/MODEL_CATALOG.md)
+covers all nine video models, three image models and three planning assistants.
+New projects default to HappyWan, Nano Banana 3 and Gemini 3.5 Flash Lite
+unless a supported override is configured. Saved media remains playable
+when its model retires. Choose a current model before creating another take.
 Model defaults and prices live in [config.py](backend/app/config.py).
 The Projects page reports configured keys. It does not check balances.
 Restart the backend after editing `backend/.env`.
 
 ## Workflow
 
-1. **Song** — Upload audio or generate a track. Analysis finds beats, sections
-   and lyrics. Export always uses the original song.
+1. **Song** — Upload a track. The studio detects beats and sections locally.
+   For lyrics it sends the audio to fal Whisper for word timestamps, with
+   OpenRouter as a text-only fallback. Export always uses the original song.
 2. **Characters** — Optionally add recurring cast members. The active portrait
    follows a name in a scene or prompt. Explicitly attached views stay pinned.
 3. **Scene plan** — Choose the video model and input mode before splitting.
@@ -108,7 +121,7 @@ before starting a replacement.
 
 - Uploads are size-bounded, media-probed, and written through controlled paths.
 - Scene generation uses an atomic ownership token, preventing duplicate runs.
-- OpenRouter, fal, and Suno task handles are persisted when the provider offers
+- OpenRouter and fal task handles are persisted when the provider offers
   them. After a backend restart, Retry resumes the saved task instead of paying
   for a second submission.
 - New output files are activated only after validation; failed replacements do
@@ -170,7 +183,6 @@ backend/app/
     pricing.py               preflight and recorded cost calculations
     openrouter.py             OpenRouter API client
     fal_client.py             fal queue submit/poll/cancel client
-    suno.py                   Suno submit/poll client
 
 frontend/
   app/                       Next.js routes

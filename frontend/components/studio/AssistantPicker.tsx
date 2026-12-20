@@ -61,14 +61,14 @@ export default function AssistantPicker({ projectId, label = "Text assistant", d
       className={planning ? "studio-input" : "studio-input !h-8 !w-auto max-w-full !text-xs"}>
       {!active && <option value="" disabled>{!models && !isError ? "Loading…" : "Choose assistant"}</option>}
       {available.map(model => <option key={model.model_id} value={model.model_id}
-        title={assistantRates(model)}>{model.name}{model.model_id === preferred ? " · default" : ""}</option>)}
+        title={assistantRates(model)}>{model.name}{model.role && " · " + model.role}{model.model_id === preferred ? " · default" : ""}</option>)}
     </select>
     {planning && <div className="mt-2 space-y-1 text-xs leading-relaxed text-zinc-400">
       <p className="text-emerald-300">{assistantRates(active)}</p>
       <p>{help}</p>
     </div>}
     {models && saved && saved !== active?.model_id &&
-      <span className="text-amber-300" role="status">Saved assistant unavailable. {active ? "Using the default." : "Choose another."}</span>}
+      <span className="text-amber-300" role="status">Saved assistant {saved} retired. Choose a new assistant.</span>}
     {isError && !models && <span role="alert" className="text-amber-300">Assistant list unavailable.</span>}
   </div>;
 }

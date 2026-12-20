@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X, Loader2, SlidersHorizontal } from "lucide-react";
 import ModelsButton from "./ModelsButton";
+import { ImageModelOptions, VideoModelOptions } from "./ModelOptions";
 import { describeRoute, lengthLabel } from "@/lib/modelComparison";
 import { api } from "@/lib/api";
 import type { Project, Scene } from "@/lib/types";
@@ -18,8 +19,8 @@ export default function ProjectDefaults({ project, scenes, onDirtyChange, preven
   const { data: models } = useQuery({ queryKey: ["models"], queryFn: api.models.list });
   const [open, setOpen] = useState(false);
   const saved = {
-    default_image_model: project.default_image_model || "gemini-3.1-flash-image",
-    default_video_model: project.default_video_model || "wan-3.0",
+    default_image_model: project.default_image_model || "nano-banana-3",
+    default_video_model: project.default_video_model || "happywan",
     default_video_resolution: project.default_video_resolution || "720p",
   };
   const [draft, setDraft] = useState(saved);
@@ -88,8 +89,7 @@ export default function ProjectDefaults({ project, scenes, onDirtyChange, preven
           <div className="flex items-center justify-between"><span className="text-[13px] font-medium">Images · portraits and stills</span>
             <ModelsButton compact disabled={locked} modelsKind="image" onPickImage={key=>{setDraft({...draft,default_image_model:key});setNotice("");setConfirmAll(false);}} /></div>
           <select aria-label="Default image model" className={field} value={draft.default_image_model} disabled={locked} onChange={e => { setDraft({ ...draft, default_image_model: e.target.value }); setNotice(""); }}>
-            {!models?.image[draft.default_image_model] && <option value={draft.default_image_model}>{draft.default_image_model}</option>}
-            {Object.entries(models?.image || {}).map(([key, value]) => <option key={key} value={key} disabled={value.available === false}>{value.name}{value.available === false ? " · unavailable" : ""}</option>)}
+            <ImageModelOptions models={models} selected={draft.default_image_model} />
           </select>
           <p className="mt-2 text-xs text-zinc-400">OpenRouter · {followsImage} scenes follow this default{image?.max_reference_images ? " · up to " + image.max_reference_images + " references" : ""}{image ? " · ~$" + image.price_per_image + " / image" : ""}{image?.price_per_reference ? " + $" + image.price_per_reference + " / guide" : ""}{image?.billing === "tokens" && " · token estimate"}</p>
           {image?.role && <p className="mt-1 text-xs text-zinc-400">{image.role}</p>}
@@ -98,8 +98,7 @@ export default function ProjectDefaults({ project, scenes, onDirtyChange, preven
           <div className="flex items-center justify-between"><span className="text-[13px] font-medium">Video · animation</span>
             <ModelsButton project={project} compact defaultModeOnly disabled={locked} onPickVideo={(key,route,res)=>{chooseVideo(key,res);setConfirmAll(false);}} /></div>
           <select aria-label="Default video model" className={field} value={draft.default_video_model} disabled={locked} onChange={e=>chooseVideo(e.target.value)}>
-            {!models?.video[draft.default_video_model] && <option value={draft.default_video_model}>{draft.default_video_model} · saved selection</option>}
-            {Object.entries(models?.video || {}).map(([key, value]) => <option key={key} value={key} disabled={value.available === false}>{value.name}{value.name.toLowerCase().includes("fal") ? "" : ` · ${videoProviderLabel(videoCapabilities(value).provider)}`}</option>)}
+            <VideoModelOptions models={models} selected={draft.default_video_model} defaults />
           </select><span className="mt-2 block text-xs font-normal text-zinc-500">{followsVideo} existing scenes follow this default.</span>
         </div>
         <label className="text-[13px] font-medium">Quality

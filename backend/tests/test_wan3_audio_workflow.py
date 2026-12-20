@@ -1,4 +1,4 @@
-"""Wan 3 song-reference contract and recovery, using only mocked provider IO."""
+"""HappyWan song-reference contract and recovery, using only mocked provider IO."""
 
 import asyncio
 import json
@@ -22,7 +22,7 @@ def mock_reference_media_for_mocked_workflows(request, monkeypatch):
 
 
 def wan_scene(db, tmp_path, *, chained=False, duration=15):
-    scene = make_scene(db, tmp_path, "wan-3.0", chained=chained, duration=duration)
+    scene = make_scene(db, tmp_path, "happywan", chained=chained, duration=duration)
     scene.audio_sync_enabled = True
     db.add(scene)
     db.commit()
@@ -31,7 +31,7 @@ def wan_scene(db, tmp_path, *, chained=False, duration=15):
 
 @pytest.mark.parametrize("key,endpoint,resolution,price", [
     ("happywan", "/alibaba/happy-wan/reference-to-video", "720p", 4.5),
-    ("happywan-prime", "/alibaba/happy-wan/prime/reference-to-video", "4K", 22.95),
+    ("happywan", "/alibaba/happy-wan/reference-to-video", "1080p", 9.0),
 ])
 @pytest.mark.asyncio
 async def test_happywan_sends_45_seconds_and_cast_with_verified_fields(
@@ -67,7 +67,7 @@ async def test_happywan_sends_45_seconds_and_cast_with_verified_fields(
 @pytest.mark.parametrize("chained", [False, True])
 @pytest.mark.parametrize("resolution,cost", [("480p", 0.75), ("720p", 1.5), ("1080p", 3.0)])
 @pytest.mark.asyncio
-async def test_wan3_submits_full_audio_still_cast_correct_schema_and_price(
+async def test_happywan_submits_full_audio_still_cast_correct_schema_and_price(
     test_engine, tmp_path, fal_transport, chained, resolution, cost,
 ):
     with Session(test_engine) as db:
@@ -78,12 +78,12 @@ async def test_wan3_submits_full_audio_still_cast_correct_schema_and_price(
         assert report["route"] == "wan-r2v-audio"
         assert report["provider"] == "fal"
         assert report["estimated_video_cost"] == cost
-        assert any("not yet verified" in warning for warning in report["warnings"])
+        assert any("vocal timing" in warning for warning in report["warnings"])
         await generation._run_pipeline(scene, db, test_engine, phase="video")
 
         path, payload = fal_transport["payloads"][0]
         frame = "previous.jpg" if chained else "still.jpg"
-        assert path == "/alibaba/wan-3.0/reference-to-video"
+        assert path == "/alibaba/happy-wan/reference-to-video"
         assert payload == {
             "prompt": scene.video_prompt + "\n\nUse Audio 1 as the song reference for the visible performance and movement."
                       "\nImage 1: scene composition and visual style reference, not an exact first frame."
@@ -91,7 +91,7 @@ async def test_wan3_submits_full_audio_still_cast_correct_schema_and_price(
             "reference_image_urls": [f"https://media.invalid/{frame}", "https://media.invalid/portrait.jpg"],
             "reference_audio_urls": ["https://media.invalid/exact.wav"],
             "duration": 15, "resolution": resolution, "aspect_ratio": "16:9",
-            "audio": True, "enable_prompt_expansion": True, "enable_safety_checker": True,
+            "audio": True, "enable_safety_checker": True,
         }
         assert fal_transport["slices"] == [(15 if chained else 0, 15, {"lossless": True})]
         assert fal_transport["conform"] == [15]
@@ -107,29 +107,29 @@ async def test_wan3_submits_full_audio_still_cast_correct_schema_and_price(
 
 
 @pytest.mark.parametrize("problem,reason", [
-    ("duration", "2 to 15"), ("fractional", "whole-second"),
-    ("resolution", "2160p"), ("aspect", "21:9"), ("prompt", "20,000"),
-    ("large_image", "20 MB"), ("image_format", "JPG"), ("ref_count", "10 reference images"),
+    ("duration", "2 to 45"), ("fractional", "whole-second"),
+    ("resolution", "2160p"), ("aspect", "9:21"), ("prompt", "25,000"),
+    ("large_image", "20 MB"), ("image_format", "JPG"), ("ref_count", "50 reference images"),
 ])
 @pytest.mark.asyncio
-async def test_wan3_rejects_bad_inputs_before_provider_or_image_work(
+async def test_happywan_rejects_bad_inputs_before_provider_or_image_work(
     test_engine, tmp_path, fal_transport, problem, reason,
 ):
     with Session(test_engine) as db:
         scene = wan_scene(db, tmp_path)
         if problem == "duration":
-            scene.audio_end = 16
+            scene.audio_end = 46
         elif problem == "fractional":
             scene.audio_end = 14.9
         elif problem == "resolution":
             scene.resolution = "2160p"
         elif problem == "aspect":
             project = db.get(Project, scene.project_id)
-            project.aspect_ratio = "21:9"
+            project.aspect_ratio = "9:21"
             db.add(project)
         elif problem == "prompt":
             project = db.get(Project, scene.project_id)
-            project.style = "x" * 20000
+            project.style = "x" * 25000
             db.add(project)
         elif problem == "large_image":
             with open(scene.reference_image_path, "wb") as stream:
@@ -139,7 +139,7 @@ async def test_wan3_rejects_bad_inputs_before_provider_or_image_work(
             path.write_bytes(b"unsupported")
             scene.reference_image_path = str(path)
         elif problem == "ref_count":
-            for index in range(9):
+            for index in range(49):
                 portrait = tmp_path / f"cast{index}.jpg"
                 portrait.write_bytes(b"portrait")
                 name = f"Singer{index}"
@@ -158,7 +158,7 @@ async def test_wan3_rejects_bad_inputs_before_provider_or_image_work(
 
 @pytest.mark.parametrize("audio_duration", [None, 14.8, 15.02])
 @pytest.mark.asyncio
-async def test_wan3_checks_actual_audio_before_upload(
+async def test_happywan_checks_actual_audio_before_upload(
     test_engine, tmp_path, fal_transport, monkeypatch, audio_duration,
 ):
     monkeypatch.setattr(generation, "_probe_duration", lambda path: audio_duration)
@@ -171,7 +171,7 @@ async def test_wan3_checks_actual_audio_before_upload(
 
 @pytest.mark.parametrize("failure", ["poll", "duration", "cancel"])
 @pytest.mark.asyncio
-async def test_wan3_resume_uses_saved_contract_without_new_upload_or_submission(
+async def test_happywan_resume_uses_saved_contract_without_new_upload_or_submission(
     test_engine, tmp_path, fal_transport, monkeypatch, failure,
 ):
     original_poll = fal_client.poll
@@ -212,29 +212,6 @@ async def test_wan3_resume_uses_saved_contract_without_new_upload_or_submission(
         assert metadata["audio_end"] == 15  # saved song window, not changed scene settings
         assert metadata["reference_mode"] == "references"
         assert metadata["resumed"] is True
-
-
-@pytest.mark.parametrize("resolution,cost", [("720p", 4.536), ("4K", 23.328)])
-@pytest.mark.asyncio
-async def test_seedance_still_uses_its_distinct_fields_and_audio_margin(
-    test_engine, tmp_path, fal_transport, resolution, cost,
-):
-    with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "seedance-2.0")
-        scene.audio_sync_enabled = True
-        scene.resolution = resolution
-        report = generation.scene_generation_preflight(scene, db, phase="video")
-        assert report["ready"], report["errors"]
-        assert report["estimated_video_cost"] == cost
-        await generation._run_pipeline(scene, db, test_engine, phase="video")
-        _, payload = fal_transport["payloads"][0]
-        assert payload["resolution"] == resolution.lower()
-        assert payload["duration"] == "15"
-        assert payload["generate_audio"] is False
-        assert "image_urls" in payload and "audio_urls" in payload
-        assert "reference_audio_urls" not in payload
-        assert fal_transport["slices"] == [(0, 14.85, {})]
-        assert not fal_transport["conform"]
 
 
 @pytest.mark.parametrize("size,alpha,valid", [

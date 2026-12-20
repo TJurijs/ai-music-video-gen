@@ -204,13 +204,13 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
         <Cell
           step={1}
           title="Song"
-          subtitle={song ? `${song.title}${song.artist ? " · " + song.artist : ""}` : "Upload an MP3 or generate one"}
+          subtitle={song ? `${song.title}${song.artist ? " · " + song.artist : ""}` : "Upload an audio file to analyze the track"}
           status={songStatus}
           expanded={active === 1}
           badge={
             <span className="flex items-center gap-2">
-              {song?.status === "ready" && (
-                <span className="text-[10px] text-zinc-500">{Math.round(song.bpm ?? 0)} BPM · {song.key}</span>
+              {song?.status === "ready" && song.bpm != null && (
+                <span className="text-[10px] text-zinc-500">{Math.round(song.bpm)} BPM</span>
               )}
               {costs && (costs.by_type.music || costs.by_type.transcription) ? (
                 <span className="text-[10px] text-green-400/80 font-mono">
@@ -422,6 +422,6 @@ function fmtCost(usd: number): string {
 }
 
 function formatDuration(seconds: number) {
-  const value = Math.round(seconds);
+  const value = Math.floor(seconds);
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
 }

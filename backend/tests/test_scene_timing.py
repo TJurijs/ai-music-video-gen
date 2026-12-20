@@ -27,7 +27,7 @@ def _timeline(db, tmp_path, *, with_assets=True):
         still = tmp_path / f"scene-{index}.png"
         still.write_bytes(b"original image bytes")
         scene = Scene(project_id=project.id, order=index + 1, audio_start=index * 8,
-                      audio_end=(index + 1) * 8, video_model="wan-2.7", resolution="720p",
+                      audio_end=(index + 1) * 8, video_model="happywan", resolution="720p",
                       audio_sync_enabled=False, status="done", video_path=str(video),
                       reference_image_path=str(still), video_prompt="Saved motion prompt",
                       lyrics_segment=f"Original words {index}")
@@ -35,7 +35,7 @@ def _timeline(db, tmp_path, *, with_assets=True):
         db.flush()
         if with_assets:
             db.add(SceneAsset(scene_id=scene.id, asset_type="video", file_path=str(video),
-                              model_used="wan-2.7", metadata_json=json.dumps({"quality": "original"})))
+                              model_used="happywan", metadata_json=json.dumps({"quality": "original"})))
         result.append(scene)
     db.commit()
     return project, result
@@ -114,7 +114,7 @@ def test_duration_model_quality_change_is_atomic_and_only_shifts_following(test_
         assert selected.resolution == "1080p"
         assert selected.audio_sync_enabled is True
         assert selected.video_reference_mode == "frame"
-        assert (following.video_model, following.resolution, following.audio_sync_enabled) == ("wan-2.7", "720p", False)
+        assert (following.video_model, following.resolution, following.audio_sync_enabled) == ("happywan", "720p", False)
         db.refresh(other_scene)
         assert preceding.model_dump() == preceding_before
         assert other_scene.model_dump() == other_before
@@ -129,7 +129,7 @@ def test_preserves_all_variants_metadata_and_original_bytes(test_engine, tmp_pat
         prior_file = tmp_path / "prior-variant.mp4"
         prior_file.write_bytes(b"older variant")
         prior = SceneAsset(scene_id=selected.id, asset_type="video", file_path=str(prior_file),
-                           model_used="wan-2.7", is_active=False,
+                           model_used="happywan", is_active=False,
                            metadata_json=json.dumps({"audio_start": 8, "audio_end": 14, "source": "older"}))
         image = SceneAsset(scene_id=selected.id, asset_type="image", file_path=selected.reference_image_path,
                            metadata_json='{"image_field": "preserve"}')
@@ -176,7 +176,7 @@ def test_same_duration_model_switch_keeps_current_video_usable(test_engine, tmp_
 
 
 @pytest.mark.parametrize("payload,expected", [
-    ({"duration": 15}, "cannot render this 15s"),
+    ({"duration": 46}, "cannot render this 46s"),
     ({"duration": 6.5, "video_model": "ltx-2.5-fast", "resolution": "1080p"}, "whole-second"),
     ({"duration": 10, "video_model": "ltx-2.5-fast", "resolution": "720p"}, "supports 1080p"),
     ({"duration": 10, "video_model": "missing-model"}, "Unknown video model"),

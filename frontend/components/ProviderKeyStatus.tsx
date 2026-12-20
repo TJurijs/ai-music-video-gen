@@ -5,7 +5,6 @@ import { api } from "@/lib/api";
 
 const providers = [
   { id: "openrouter", name: "OpenRouter", purpose: "Planning, images and video" },
-  { id: "heygen", name: "HeyGen", purpose: "HeyGen Video and song references" },
   { id: "fal", name: "fal", purpose: "Kling frames & Elements, audio-guided video, transcription" },
 ] as const;
 
@@ -26,7 +25,7 @@ export default function ProviderKeyStatus() {
         {isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}Check again
       </button>
     </div>
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-2">
       {providers.map(({ id, name, purpose }) => {
         const present = data?.[id];
         const known = !error && present !== undefined;

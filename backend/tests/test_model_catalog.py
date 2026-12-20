@@ -9,14 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from app.config import IMAGE_MODELS, LLM_MODELS, VIDEO_MODELS
+from app.config import IMAGE_MODELS, LLM_MODELS, VIDEO_MODELS, Settings
 from app.services import pricing
 from app.services.generation_service import _closest_supported
 
 
-CATALOG = json.loads(
-    (Path(__file__).parent / "fixtures/model_catalog_2026_09_17.json").read_text()
-)
 VIDEO_CATALOG = json.loads(
     (Path(__file__).parent / "fixtures/openrouter_video_2026_12_18.json").read_text()
 )
@@ -66,15 +63,8 @@ IMAGE_CATALOG = json.loads(
 
 @pytest.mark.parametrize("config", IMAGE_MODELS.values(), ids=IMAGE_MODELS.keys())
 def test_enabled_image_models_support_their_selected_adapter(config):
-    if config.get("available") is False:
-        assert config.get("unavailable_reason")
-        return
     assert config["provider"] == "openrouter"
-    assert config["route"] in ("chat", "images")
-    if config["route"] == "chat":
-        provider = CATALOG["chat"][config["model_id"]]
-        assert "image" in provider["architecture"]["output_modalities"]
-        assert "image" in provider["architecture"]["input_modalities"]
+    assert config["route"] == "images"
     upstream = IMAGE_CATALOG["models"][config["model_id"]]
     assert config["contract_verified_at"] == IMAGE_CATALOG["checked"]
     assert {"16:9", "9:16", "1:1", "3:4", "4:3"} <= set(upstream["aspects"])
@@ -112,7 +102,7 @@ def test_planning_models_support_json_and_visual_continuation(config):
     assert config["output_per_million"] == pytest.approx(float(provider["completion"]) * 1e6)
 
 
-@pytest.mark.parametrize("model", ["wan-3.0", "seedance-2.5"])
+@pytest.mark.parametrize("model", ["happywan", "seedance-2.6", "kling-v4-fal"])
 def test_new_long_scene_models_preserve_a_28_second_scene(model):
     assert _closest_supported(28, VIDEO_MODELS[model]["durations"]) == 28
 
@@ -120,20 +110,14 @@ def test_new_long_scene_models_preserve_a_28_second_scene(model):
 @pytest.mark.parametrize(
     ("model", "resolution", "expected"),
     [
-        ("seedance-2.0-fast", "720p", 0.6048),
-        ("seedance-2.0", "1080p", 1.8711),
-        ("seedance-2.0", "4K", 3.888),
-        ("seedance-2.0-mini", "720p", 0.378),
-        ("seedance-2.5", "720p", 1.1556),
-        ("seedance-2.5", "1080p", 2.8431),
-        ("seedance-2.5-flash", "720p", 0.756),
+        ("seedance-2.6", "720p", 1.2636),
+        ("seedance-2.6", "1080p", 3.1104),
         ("seedance-2.6", "4K", 5.0544),
         ("grok-imagine-video-1.5-lite", "720p", 0.16),
         ("happywan", "720p", 0.5),
-        ("happywan-prime", "4K", 2.55),
-        ("wan-3.0", "1080p", 1.0),
-        ("hailuo-3-max", "768p", 0.4),
-        ("runway-gen-4.5", "720p", 0.6),
+        ("happywan", "1080p", 1.0),
+        ("kling-o3-pro-fal", "1080p", 0.56),
+        ("kling-v4-fal", "720p", 0.785),
     ],
 )
 def test_five_second_cost_uses_current_sku(model, resolution, expected):
@@ -144,7 +128,7 @@ def test_five_second_cost_uses_current_sku(model, resolution, expected):
 def test_audio_sync_is_only_advertised_for_connected_routes():
     for config in VIDEO_MODELS.values():
         if config.get("supports_audio_input"):
-            assert config.get("provider") == "heygen" or config.get("fal_audio_model_id") or config.get("fal_r2v_model_id")
+            assert config.get("fal_audio_model_id") or config.get("fal_r2v_model_id")
             assert config["audio_reference_support"] == "app"
             assert config["audio_pricing"]
         elif config.get("audio_reference_support") == "provider":
@@ -152,8 +136,24 @@ def test_audio_sync_is_only_advertised_for_connected_routes():
             assert not config.get("fal_r2v_model_id")
 
 
-def test_legacy_incompatible_image_routes_are_not_silently_replaced():
-    assert IMAGE_MODELS["gpt-image-1"]["available"] is False
-    assert IMAGE_MODELS["seedream-4.5"]["available"] is False
-    assert IMAGE_MODELS["gpt-image-1"]["model_id"] == "openai/gpt-image-1"
-    assert IMAGE_MODELS["seedream-4.5"]["model_id"] == "bytedance/seedream-4.5"
+def test_image_and_assistant_shortlists_have_distinct_roles():
+    assert set(IMAGE_MODELS) == {"nano-banana-3", "flux-3.1-image", "gpt-image-2.6-sunburst"}
+    assert set(LLM_MODELS) == {"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium"}
+    for catalog in (IMAGE_MODELS, LLM_MODELS):
+        assert len({model["role"] for model in catalog.values()}) == len(catalog)
+        assert all(0 < len(model["role"]) < 30 for model in catalog.values())
+
+
+def test_stale_environment_defaults_fall_back_to_active_catalog(monkeypatch):
+    monkeypatch.setenv("DEFAULT_IMAGE_MODEL", "gemini-3.1-flash-image")
+    monkeypatch.setenv("DEFAULT_VIDEO_MODEL", "wan-2.7")
+    monkeypatch.setenv("DEFAULT_LLM_MODEL", "google/gemini-3-flash-preview")
+    defaults = Settings(_env_file=None)
+    assert defaults.default_image_model == "nano-banana-3"
+    assert defaults.default_video_model == "happywan"
+    assert defaults.default_llm_model == "google/gemini-3.5-flash-lite"
+    active = Settings(_env_file=None, default_image_model="flux-3.1-image",
+                      default_video_model="h3-max-turbo", default_llm_model="gemini-helium")
+    assert active.default_image_model == "flux-3.1-image"
+    assert active.default_video_model == "h3-max-turbo"
+    assert active.default_llm_model == "google/gemini-helium"

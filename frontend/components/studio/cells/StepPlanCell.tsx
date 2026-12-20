@@ -7,10 +7,11 @@ import { CopyPlus, Film, Link2, Loader2, Plus, Trash2, Wand2, X } from "lucide-r
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { isSceneBusy } from "@/lib/generationView";
-import { describeRoute, lengthLabel, modeLabel } from "@/lib/modelComparison";
+import { describeRoute, lengthLabel, modeLabel, routeRole, suggestedRoute } from "@/lib/modelComparison";
 import type { Project, Song, Scene, VideoCapabilities } from "@/lib/types";
 import { billableVideoSeconds, videoCapabilityRoutes, videoProviderLabel, videoRate } from "@/lib/videoModels";
 import ModelsButton from "../ModelsButton";
+import { VideoModelOptions } from "../ModelOptions";
 import { fmtCost, mostCommon } from "./generate/shared";
 import PlanCutList, { field, LengthField, primary, secondary } from "./PlanCutList";
 import { hasSavedPrefix, nearestLength, seconds, timecode, timingOffset } from "./planTools";
@@ -76,7 +77,7 @@ export default function StepPlanCell({ project, song, scenes: sourceScenes, onOp
   const [target, setTarget] = useState<number>();
   const [linkCuts, setLinkCuts] = useState(saved?.chain_scenes ?? (scenes.length > 1 && scenes.slice(1).every(s => s.chain_from_prev)));
   const { modelId: llmId } = useAssistant(project.id);
-  const videoKey = video?.key ?? (project.default_video_model || "wan-3.0");
+  const videoKey = video?.key ?? (project.default_video_model || "happywan");
   const model = models?.video[videoKey];
   const routes = model ? videoCapabilityRoutes(model) : [];
   const previousMode = saved?.audio_sync_enabled || (!saved && last?.audio_sync_enabled)
@@ -90,7 +91,7 @@ export default function StepPlanCell({ project, song, scenes: sourceScenes, onOp
     const selectedModel = models?.video[key];
     if (!selectedModel) return;
     const available = videoCapabilityRoutes(selectedModel);
-    const next = picked ?? available.find(r => r.mode === route?.mode) ?? available[0];
+    const next = picked ?? suggestedRoute(selectedModel, available, route?.mode);
     if (!next) return;
     const wanted = resolution || quality;
     setVideo({ key, mode: next.mode, resolution: next.resolutions.includes(wanted) ? wanted : next.resolutions[0] });
@@ -318,9 +319,7 @@ export default function StepPlanCell({ project, song, scenes: sourceScenes, onOp
               </div>
               <select id="planning-video" aria-label="Video model for planning" value={videoKey} disabled={busy} className={field}
                 onChange={event => selectModel(event.target.value)}>
-                {!model && <option value={videoKey} disabled>{videoKey}</option>}
-                {Object.entries(models?.video ?? {}).map(([key, item]) =>
-                  <option key={key} value={key} disabled={item.available === false}>{item.name}{item.available === false ? " · unavailable" : ""}</option>)}
+                <VideoModelOptions models={models} selected={videoKey} />
               </select>
             </div>
             <label className="min-w-0 space-y-1.5">
@@ -347,7 +346,7 @@ export default function StepPlanCell({ project, song, scenes: sourceScenes, onOp
             </label>
           </div>
           {route && <div className="mt-2.5 space-y-1 text-xs leading-relaxed text-zinc-400">
-            <p><span className="font-medium text-zinc-200">{videoProviderLabel(route.provider)}</span> · {describeRoute(route)} · {lengthLabel(lengths)}
+            <p><span className="font-medium text-zinc-200">{videoProviderLabel(route.provider)}</span> · {model && routeRole(model,route) && routeRole(model,route) + " · "}{describeRoute(route)} · {lengthLabel(lengths)}
               {!route.audioReference && " · Song added at export"}
               {route.mode === "character" && " · Attach images or name cast with portraits in each prompt."}
             </p>

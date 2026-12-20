@@ -6,19 +6,19 @@ import {
   videoCapabilities, videoCapabilityRoutes, billableVideoSeconds,
 } from "./videoModels";
 
-const wan: VideoModel = {
-  name: "Wan 2.7", model_id: "alibaba/wan-2.7", tier: "mid", tagline: "",
+const frameModel: VideoModel = {
+  name: "Frame example", model_id: "example/frame", tier: "mid", tagline: "",
   durations: Array.from({ length: 9 }, (_, i) => i + 2),
   audio_durations: Array.from({ length: 14 }, (_, i) => i + 2),
   resolutions: ["720p", "1080p"], audio_resolutions: ["720p", "1080p"],
   aspects: ["16:9", "9:16", "1:1"],
   pricing: { "720p": { with_audio: 0.1, without_audio: 0.1 }, "1080p": { with_audio: 0.1, without_audio: 0.1 } },
   audio_pricing: { "720p": 0.1, "1080p": 0.15 }, max_duration: 10,
-  supports_audio_input: true, audio_input_mode: "wan_i2v",
+  supports_audio_input: true, audio_input_mode: "ltx_a2v",
   supports_first_frame: true, supports_last_frame: true, supports_reference_images: true,
 };
 const ltx: VideoModel = {
-  ...wan, name: "LTX 2.5 Fast", model_id: "lightricks/ltx-2.5/audio-to-video/fast",
+  ...frameModel, name: "LTX 2.5 Fast", model_id: "lightricks/ltx-2.5/audio-to-video/fast",
   provider: "fal", requires_audio_input: true, audio_input_mode: "ltx_a2v",
   durations: Array.from({ length: 19 }, (_, i) => i + 2),
   audio_durations: Array.from({ length: 19 }, (_, i) => i + 2),
@@ -27,8 +27,8 @@ const ltx: VideoModel = {
   pricing: { "1080p": { with_audio: 0.13, without_audio: 0.13 } },
   supports_last_frame: false, supports_reference_images: false, max_duration: 20,
 };
-const wan3: VideoModel = {
-  ...wan, name: "Wan 3.0", model_id: "alibaba/wan-3.0", audio_input_mode: "wan_r2v",
+const referenceModel: VideoModel = {
+  ...frameModel, name: "Reference example", model_id: "example/references", audio_input_mode: "wan_r2v", max_reference_images: 50,
   durations: Array.from({ length: 29 }, (_, i) => i + 2), max_duration: 30,
   resolutions: ["480p", "720p", "1080p"], audio_resolutions: ["480p", "720p", "1080p"],
   audio_pricing: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 },
@@ -40,39 +40,18 @@ const scene = (changes: Partial<Scene> = {}): Scene => ({
 });
 
 describe("route-aware video model settings", () => {
-  it("keeps HeyGen on its direct provider and prices portrait/song references separately", () => {
-    const heygen: VideoModel = {
-      ...wan, name: "HeyGen Video 1", provider: "heygen", model_id: "heygen-video-1",
-      audio_input_mode: "heygen_r2v", durations: Array.from({ length: 11 }, (_, i) => i + 5),
-      audio_durations: undefined, resolutions: ["480p", "768p"], audio_resolutions: ["480p", "768p"],
-      pricing: { "480p": { with_audio: 0.01, without_audio: 0.01 }, "768p": { with_audio: 0.015, without_audio: 0.015 } },
-      audio_pricing: { "480p": 0.02, "768p": 0.03 }, reference_pricing: { "480p": 0.02, "768p": 0.03 },
-    };
-    expect(videoProvider(heygen, false)).toBe("heygen");
-    expect(videoProvider(heygen, true)).toBe("heygen");
-    expect(audioUsesFirstFrame(heygen)).toBe(false);
-    expect(videoResolutions(heygen, true)).toEqual(["480p", "768p"]);
-    expect(videoDurations(heygen, true)).toEqual(heygen.durations);
-    expect(videoRate(heygen, "768p", true)! * 7).toBeCloseTo(0.21);
-    expect(videoRate(heygen, "768p", false, true)! * 7).toBeCloseTo(0.21);
-    expect(videoRate(heygen, "480p", false)! * 7).toBeCloseTo(0.07);
-    expect(videoProviderRoutes(heygen).every(route => route.provider === "heygen")).toBe(true);
-    expect(videoSettingsForScene(heygen, scene({ resolution: "720p", audio_sync_enabled: true })))
-      .toEqual({ audio_sync_enabled: true, resolution: "480p" });
-  });
-
-  it("selects Wan's audio route to preserve a 15-second scene", () => {
-    expect(videoDurations(wan, false)).not.toContain(15);
-    expect(videoDurations(wan, true)).toContain(15);
-    const settings = videoSettingsForScene(wan, scene());
+  it("selects the longer audio route to preserve a 15-second scene", () => {
+    expect(videoDurations(frameModel, false)).not.toContain(15);
+    expect(videoDurations(frameModel, true)).toContain(15);
+    const settings = videoSettingsForScene(frameModel, scene());
     expect(settings).toEqual({ audio_sync_enabled: true, resolution: "720p" });
-    expect(videoDurations(wan, settings.audio_sync_enabled)).toContain(15);
+    expect(videoDurations(frameModel, settings.audio_sync_enabled)).toContain(15);
   });
 
-  it("keeps short Wan scenes on the selected standard route", () => {
-    expect(videoSettingsForScene(wan, scene({ audio_end: 40 })))
+  it("keeps short scenes on the selected standard route", () => {
+    expect(videoSettingsForScene(frameModel, scene({ audio_end: 40 })))
       .toEqual({ audio_sync_enabled: false, resolution: "720p" });
-    expect(videoSettingsForScene(wan, scene({ audio_end: 40, audio_sync_enabled: true })))
+    expect(videoSettingsForScene(frameModel, scene({ audio_end: 40, audio_sync_enabled: true })))
       .toEqual({ audio_sync_enabled: true, resolution: "720p" });
   });
 
@@ -106,76 +85,76 @@ describe("route-aware video model settings", () => {
   });
 
   it("uses the selected route's rate when pricing the same 15-second scene", () => {
-    expect(videoRate(wan, "1080p", false)! * 15).toBeCloseTo(1.5);
-    expect(videoRate(wan, "1080p", true)! * 15).toBeCloseTo(2.25);
+    expect(videoRate(frameModel, "1080p", false)! * 15).toBeCloseTo(1.5);
+    expect(videoRate(frameModel, "1080p", true)! * 15).toBeCloseTo(2.25);
     expect(videoRate(ltx, "1080p", false)! * 15).toBeCloseTo(1.95);
     expect(videoRate(ltx, "720p", true)).toBeUndefined();
   });
 
   it("clears stale audio settings for a model without an audio route", () => {
-    const standard = { ...wan, supports_audio_input: false, audio_durations: undefined };
+    const standard = { ...frameModel, supports_audio_input: false, audio_durations: undefined };
     expect(videoSettingsForScene(standard, scene({ audio_end: 40, audio_sync_enabled: true })))
       .toEqual({ audio_sync_enabled: false, resolution: "720p" });
     expect(usesSongAudio(undefined, true)).toBe(false);
   });
 
-  it("distinguishes frame-driven audio from Seedance portrait references", () => {
-    expect(audioUsesFirstFrame(wan)).toBe(true);
+  it("distinguishes frame-driven audio from portrait references", () => {
+    expect(audioUsesFirstFrame(frameModel)).toBe(true);
     expect(audioUsesFirstFrame(ltx)).toBe(true);
-    expect(audioUsesFirstFrame({ ...wan, audio_input_mode: "seedance_r2v" })).toBe(false);
+    expect(audioUsesFirstFrame({ ...frameModel, audio_input_mode: "wan_r2v" })).toBe(false);
   });
 
-  it("uses fal image references and the audio route limits for Wan 3", () => {
-    expect(videoProvider(wan3, false)).toBe("openrouter");
-    expect(videoProvider(wan3, true)).toBe("fal");
-    expect(audioUsesFirstFrame(wan3)).toBe(false);
-    expect(videoDurations(wan3, false)).toContain(30);
-    expect(videoDurations(wan3, true)).toContain(15);
-    expect(videoDurations(wan3, true)).not.toContain(16);
-    expect(videoResolutions(wan3, true)).toEqual(["480p", "720p", "1080p"]);
-    expect(videoRate(wan3, "1080p", true)! * 15).toBeCloseTo(3);
-    expect(videoSettingsForScene(wan3, scene({ audio_sync_enabled: true })))
+  it("uses fal image references and the supplied audio route limits", () => {
+    expect(videoProvider(referenceModel, false)).toBe("openrouter");
+    expect(videoProvider(referenceModel, true)).toBe("fal");
+    expect(audioUsesFirstFrame(referenceModel)).toBe(false);
+    expect(videoDurations(referenceModel, false)).toContain(30);
+    expect(videoDurations(referenceModel, true)).toContain(15);
+    expect(videoDurations(referenceModel, true)).not.toContain(16);
+    expect(videoResolutions(referenceModel, true)).toEqual(["480p", "720p", "1080p"]);
+    expect(videoRate(referenceModel, "1080p", true)! * 15).toBeCloseTo(3);
+    expect(videoSettingsForScene(referenceModel, scene({ audio_sync_enabled: true })))
       .toEqual({ audio_sync_enabled: true, resolution: "720p" });
   });
 
   it("lists every connected provider without advertising a standard route for audio-only models", () => {
-    expect(videoProviderRoutes(wan3)).toEqual([
+    expect(videoProviderRoutes(referenceModel)).toEqual([
       { provider: "openrouter", label: "OpenRouter · standard" },
       { provider: "fal", label: "fal · audio reference" },
     ]);
     expect(videoProviderRoutes(ltx)).toEqual([{ provider: "fal", label: "fal · audio reference" }]);
     expect(videoProvider(ltx, false)).toBe("fal");
-    expect(videoProviderRoutes({ ...wan3, supports_audio_input: false })).toHaveLength(1);
+    expect(videoProviderRoutes({ ...referenceModel, supports_audio_input: false })).toHaveLength(1);
   });
 
   it("only includes connected end-frame routes in the current mode", () => {
-    const closingWan = { ...wan3, supports_last_frame: true };
-    expect(endFrameSupport(closingWan, false)).toBe("app");
-    expect(endFrameSupport(closingWan, true)).toBe("other-mode");
-    expect(endFrameSupport(wan, false)).toBe("provider");
-    expect(endFrameSupport({ ...closingWan, provider: "fal" })).toBe("provider");
-    expect(endFrameSupport({ ...closingWan, supports_last_frame: false })).toBe("none");
+    const closingModel = { ...referenceModel, routes: videoCapabilityRoutes(referenceModel).map(r => ({ ...r, lastFrame: r.mode === "frame" })) };
+    expect(endFrameSupport(closingModel, false)).toBe("app");
+    expect(endFrameSupport(closingModel, true)).toBe("other-mode");
+    expect(endFrameSupport(frameModel, false)).toBe("provider");
+    expect(endFrameSupport({ ...referenceModel, provider: "fal" })).toBe("provider");
+    expect(endFrameSupport({ ...referenceModel, supports_last_frame: false })).toBe("none");
     expect(endFrameSupport(ltx, true)).toBe("none");
     expect(endFrameSupport(undefined)).toBe("none");
-    const candidates = [closingWan, wan, ltx];
-    expect(candidates.filter(model => endFrameSupport(model, false) === "app")).toEqual([closingWan]);
+    const candidates = [closingModel, frameModel, ltx];
+    expect(candidates.filter(model => endFrameSupport(model, false) === "app")).toEqual([closingModel]);
     expect(candidates.filter(model => endFrameSupport(model, true) === "app")).toEqual([]);
   });
 
   it("describes each valid input combination rather than combining incompatible feature flags", () => {
-    const frame = videoCapabilities(wan3);
-    const character = videoCapabilities(wan3, false, "character");
-    const audio = videoCapabilities(wan3, true, "character");
-    expect(frame).toMatchObject({ provider: "openrouter", mode: "frame", firstFrame: true, lastFrame: true, characterReferences: false });
-    expect(character).toMatchObject({ mode: "character", firstFrame: false, lastFrame: false, characterReferences: true, maxReferenceImages: null });
-    expect(audio).toMatchObject({ provider: "fal", mode: "audio", firstFrame: false, lastFrame: false, imageReferences: true, maxReferenceImages: 10, maxAudioReferences: 1 });
-    expect(videoCapabilities(wan, true, "character")).toMatchObject({ mode: "audio", firstFrame: true, characterReferences: false, maxReferenceImages: 0 });
+    const frame = videoCapabilities(referenceModel);
+    const character = videoCapabilities(referenceModel, false, "character");
+    const audio = videoCapabilities(referenceModel, true, "character");
+    expect(frame).toMatchObject({ provider: "openrouter", mode: "frame", firstFrame: true, lastFrame: false, characterReferences: false });
+    expect(character).toMatchObject({ mode: "character", firstFrame: false, lastFrame: false, characterReferences: true, maxReferenceImages: 50 });
+    expect(audio).toMatchObject({ provider: "fal", mode: "audio", firstFrame: false, lastFrame: false, imageReferences: true, maxReferenceImages: 50, maxAudioReferences: 1 });
+    expect(videoCapabilities(frameModel, true, "character")).toMatchObject({ mode: "audio", firstFrame: true, characterReferences: false, maxReferenceImages: 0 });
     expect(videoCapabilityRoutes(ltx).map(route => route.mode)).toEqual(["audio"]);
   });
 
   it("takes connected route contracts as authority over broad upstream flags", () => {
-    const route = { ...videoCapabilities(wan3), lastFrame: false, durations: [5], resolutions: ["480p"], aspects: ["1:1"] };
-    const model = { ...wan3, routes: [route] };
+    const route = { ...videoCapabilities(referenceModel), lastFrame: false, durations: [5], resolutions: ["480p"], aspects: ["1:1"] };
+    const model = { ...referenceModel, routes: [route] };
     expect(videoCapabilities(model)).toBe(route);
     expect(videoDurations(model)).toEqual([5]);
     expect(videoResolutions(model)).toEqual(["480p"]);
@@ -198,10 +177,10 @@ describe("route-aware video model settings", () => {
 
   it("preserves both frame inputs and activates the required song when selecting a guided route", () => {
     const model: VideoModel = {
-      ...wan,
+      ...frameModel,
       requires_audio_input: true,
       routes: [{
-        ...videoCapabilities(wan, true),
+        ...videoCapabilities(frameModel, true),
         firstFrame: true,
         lastFrame: true,
         frameAnchoring: "guided",

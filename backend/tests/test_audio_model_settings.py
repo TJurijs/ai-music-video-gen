@@ -20,7 +20,7 @@ def _scene(db, *, aspect="16:9", **overrides):
     db.refresh(project)
     values = dict(
         project_id=project.id, order=1, audio_start=30, audio_end=45,
-        video_model="wan-2.7", resolution="720p", audio_sync_enabled=True,
+        video_model="h3-max-turbo", resolution="768p", audio_sync_enabled=True,
         description="Original scene", video_prompt="Original motion",
     )
     values.update(overrides)
@@ -31,23 +31,23 @@ def _scene(db, *, aspect="16:9", **overrides):
     return scene
 
 
-@pytest.mark.parametrize("resolution", ["720p", "1080p"])
-def test_wan_can_select_15_seconds_with_song_sync(test_engine, resolution):
+@pytest.mark.parametrize("resolution", ["480p", "768p", "1080p"])
+def test_turbo_can_select_15_seconds_with_song_sync(test_engine, resolution):
     with Session(test_engine) as db:
-        scene = _scene(db, video_model="kling-v3.0-pro", audio_sync_enabled=False)
+        scene = _scene(db, video_model="happywan", audio_sync_enabled=False)
         result = update_scene(scene.id, SceneUpdate(
-            video_model="wan-2.7", audio_sync_enabled=True, resolution=resolution,
+            video_model="h3-max-turbo", audio_sync_enabled=True, resolution=resolution,
         ), db)
-        assert result["video_model"] == "wan-2.7"
+        assert result["video_model"] == "h3-max-turbo"
         assert result["audio_sync_enabled"] is True
         assert result["duration"] == 15
         assert result["resolution"] == resolution
 
 
 @pytest.mark.parametrize("scene_values,payload,expected_message", [
-    ({}, {"audio_sync_enabled": False}, "cannot render this 15s scene"),
-    ({"video_model": "kling-v3.0-pro", "audio_sync_enabled": False},
-     {"video_model": "wan-2.7"}, "cannot render this 15s scene"),
+    ({}, {"audio_sync_enabled": False}, "requires song sync"),
+    ({"video_model": "happywan", "audio_sync_enabled": False},
+     {"video_model": "ltx-2.5-pro", "resolution": "1080p"}, "cannot render this 15s scene"),
     ({}, {"video_model": "ltx-2.5-fast", "resolution": "720p"}, "supports 1080p"),
     ({"video_model": "ltx-2.5-fast", "resolution": "1080p"},
      {"audio_sync_enabled": False}, "requires song sync"),
@@ -80,7 +80,7 @@ def test_invalid_route_changes_leave_scene_and_prompt_history_unchanged(
 def test_ltx_selection_enables_required_audio_and_clears_character_mode(test_engine):
     with Session(test_engine) as db:
         scene = _scene(
-            db, video_model="kling-v3.0-pro", audio_sync_enabled=False,
+            db, video_model="happywan", audio_sync_enabled=False,
             video_reference_mode="character",
         )
         result = update_scene(scene.id, SceneUpdate(
@@ -92,18 +92,18 @@ def test_ltx_selection_enables_required_audio_and_clears_character_mode(test_eng
         assert result["resolution"] == "1080p"
 
 
-def test_wan_can_disable_song_sync_when_standard_route_supports_scene_length(test_engine):
+def test_ltx_pro_can_disable_song_sync_when_standard_route_supports_scene_length(test_engine):
     with Session(test_engine) as db:
-        scene = _scene(db, audio_end=40)
+        scene = _scene(db, video_model="ltx-2.5-pro", resolution="1080p", audio_end=40)
         result = update_scene(scene.id, SceneUpdate(audio_sync_enabled=False), db)
         assert result["audio_sync_enabled"] is False
         assert result["duration"] == 10
 
 
 @pytest.mark.parametrize("model,audio_enabled,resolution,duration,expected_audio", [
-    ("wan-2.7", True, "720p", 15, True),
+    ("h3-max-turbo", True, "768p", 15, True),
     ("ltx-2.5-fast", False, "1080p", 15, True),
-    ("kling-v3.0-pro", False, "720p", 15, False),
+    ("happywan", False, "720p", 15, False),
     ("ltx-2.5-fast", False, "1080p", 2, True),
     ("ltx-2.5-pro", True, "1080p", 5, True),
     ("ltx-2.5-pro", False, "720p", 6, False),
@@ -132,7 +132,7 @@ def test_new_chained_scene_preserves_duration_and_effective_audio_route(
         assert scene.audio_sync_enabled is audio_enabled
 
 
-@pytest.mark.parametrize("model,sync", [("seedance-2.0", True), ("wan-2.7", False), ("ltx-2.5-pro", True)])
+@pytest.mark.parametrize("model,sync", [("happywan", True), ("seedance-2.6", False), ("ltx-2.5-pro", True)])
 @pytest.mark.asyncio
 async def test_music_preview_plays_full_saved_window_without_a_render(test_engine, tmp_path, monkeypatch, model, sync):
     path = tmp_path / "excerpt.wav"
@@ -154,10 +154,9 @@ async def test_music_preview_plays_full_saved_window_without_a_render(test_engin
 
 @pytest.mark.parametrize("model,audio_enabled,duration,lossless,media_type,extension", [
     ("ltx-2.5-fast", False, 15, True, "audio/wav", "wav"),
-    ("wan-2.7", True, 15, True, "audio/wav", "wav"),
-    ("wan-3.0", True, 15, True, "audio/wav", "wav"),
-    ("seedance-2.0", True, 14.85, False, "audio/mpeg", "mp3"),
-    ("wan-2.7", False, 15, False, "audio/mpeg", "mp3"),
+    ("h3-max-turbo", True, 15, True, "audio/wav", "wav"),
+    ("happywan", True, 15, True, "audio/wav", "wav"),
+    ("seedance-2.6", False, 15, False, "audio/mpeg", "mp3"),
 ])
 @pytest.mark.asyncio
 async def test_downloaded_audio_matches_route_input_encoding_and_duration(
@@ -188,12 +187,9 @@ async def test_downloaded_audio_matches_route_input_encoding_and_duration(
     assert "attachment" in response.headers["content-disposition"]
 
 
-def test_wan3_song_reference_limits_do_not_shorten_standard_scene(test_engine):
+def test_happywan_can_enable_song_reference_without_shortening_a_long_scene(test_engine):
     with Session(test_engine) as db:
-        scene = _scene(db, video_model="wan-3.0", audio_sync_enabled=False, audio_end=60)
-        with pytest.raises(HTTPException, match="cannot render this 30s scene"):
-            update_scene(scene.id, SceneUpdate(audio_sync_enabled=True), db)
-        assert scene.audio_end == 60 and scene.audio_sync_enabled is False
-        response = update_scene(scene.id, SceneUpdate(audio_sync_enabled=True, audio_end=45), db)
-        assert response["duration"] == 15
-        assert response["audio_sync_enabled"] is True
+        scene = _scene(db, video_model="happywan", resolution="720p", audio_sync_enabled=False, audio_end=75)
+        response = update_scene(scene.id, SceneUpdate(audio_sync_enabled=True), db)
+        assert response["duration"] == 45 and response["audio_sync_enabled"] is True
+        assert scene.audio_start == 30 and scene.audio_end == 75

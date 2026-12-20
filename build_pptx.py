@@ -145,7 +145,7 @@ panel(s, Inches(6.85), Inches(1.55), Inches(6.0), Inches(5.2), fill=PANEL, line=
 text(s, Inches(7.1), Inches(1.75), Inches(5.5), Inches(0.4),
      [[("THE SOLUTION", 13, True, GREEN)]], space_after=Pt(0))
 bullets(s, Inches(7.1), Inches(2.25), Inches(5.5), Inches(4.3), [
-    ("Upload a song → automatic audio analysis.", "BPM, key, beats, sections, lyrics."),
+    ("Upload a song → automatic audio analysis.", "BPM, beats, sections, lyrics."),
     ("LLM plans scenes", "aligned to beat & section windows, with prompts per scene."),
     ("Character cast", "with portrait refs reused at gen time."),
     ("Per-scene image + video", "two routes: OpenRouter I2V (default) / Seedance R2V audio-sync."),
@@ -342,7 +342,6 @@ text(s, Inches(9.05), Inches(1.8), Inches(3.5), Inches(0.4), [[("ENV VARS", 13, 
 bullets(s, Inches(9.05), Inches(2.35), Inches(3.5), Inches(4.2), [
     ("Required:", "OPENROUTER_API_KEY"),
     ("Optional:", "FAL_API_KEY (word-level lyrics)"),
-    ("Optional:", "SUNO_API_KEY (music gen)"),
     ("Override:", "PUBLIC_BASE_URL, STORAGE_DIR, port 8010"),
 ], size=12, bullet=GREEN)
 footer(s, 9)

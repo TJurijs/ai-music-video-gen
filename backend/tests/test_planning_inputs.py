@@ -15,7 +15,7 @@ from app.services import scene_planner
 
 
 def setup(db, duration=15.8):
-    project = Project(name="Shot length", default_video_model="wan-3.0")
+    project = Project(name="Shot length", default_video_model="happywan")
     db.add(project)
     db.commit()
     song = Song(project_id=project.id, title="Offline", duration=duration, status="ready",
@@ -46,7 +46,7 @@ async def test_long_take_uses_director_limits_and_compact_context(test_engine, m
         assert edited["scenes"][0]["audio_end"] == 118
         with pytest.raises(HTTPException):
             await generate_scene_batch(GenerateBatchRequest(
-                **ids, video_model="h3-max", target_scene_duration=128, resolution="1080p",
+                **ids, video_model="h3-max-turbo", target_scene_duration=128, resolution="1080p",
             ), db)
         assert chat.await_count == 1
 
@@ -61,7 +61,7 @@ async def test_input_mode_is_preserved_in_following_batches(test_engine, monkeyp
     chat = AsyncMock(side_effect=[json.dumps(response), json.dumps([shot(2)])])
     monkeypatch.setattr(scene_planner.openrouter, "chat", chat)
     with Session(test_engine) as db:
-        req = dict(**setup(db), video_model="wan-3.0", batch_size=1, timing_mode=timing,
+        req = dict(**setup(db), video_model="happywan", batch_size=1, timing_mode=timing,
                    video_reference_mode=mode, chain_scenes=chain, plan_token="offline")
         for index in range(2):
             await generate_scene_batch(GenerateBatchRequest(**req, start_index=index), db)
@@ -78,7 +78,7 @@ async def test_incompatible_chain_fails_before_planning(test_engine, monkeypatch
     with Session(test_engine) as db:
         with pytest.raises(HTTPException, match="first-frame"):
             await generate_scene_batch(GenerateBatchRequest(
-                **setup(db), video_model="wan-3.0", video_reference_mode="character", chain_scenes=True,
+                **setup(db), video_model="happywan", video_reference_mode="character", chain_scenes=True,
             ), db)
         chat.assert_not_awaited()
 

@@ -5,11 +5,10 @@ for other operations. These are *estimates* applied at job-creation time —
 actual provider invoices may vary slightly.
 """
 
-from app.config import VIDEO_MODELS, IMAGE_MODELS, heygen_prices
+from app.config import VIDEO_MODELS, IMAGE_MODELS
 
 
 # Flat-rate operations
-MUSIC_SUNO_USD = 0.118              # Suno route estimate per generated song
 WHISPER_USD_PER_MIN = 0.006         # fal-ai/whisper word-level (preferred), or OpenRouter chat fallback
 LLM_PLAN_FLAT_USD = 0.06            # Planning fallback; actual usage replaces this
 LLM_EXPAND_FLAT_USD = 0.005         # Per-scene prompt expansion
@@ -33,8 +32,6 @@ def video_cost(
     input_images: int = 1,
 ) -> tuple[float, str]:
     cfg = VIDEO_MODELS.get(model_key, {})
-    if cfg.get("provider") == "heygen":
-        return video_cost_heygen(duration_seconds, resolution, reference=with_audio)
     if cfg.get("requires_audio_input"):
         return video_cost_fal_frame_audio(model_key, duration_seconds, resolution)
     pricing = cfg.get("pricing") or {}
@@ -50,28 +47,14 @@ def video_cost(
     return total, f"{name} · {duration_seconds}s × ${rate}/s @ {resolution}{suffix} (estimate)"
 
 
-def video_cost_heygen(duration_seconds: int, resolution: str, *, reference: bool) -> tuple[float, str]:
-    prices = heygen_prices()
-    rate = prices["reference_pricing"][resolution] if reference else prices["pricing"][resolution]["without_audio"]
-    total = round(rate * duration_seconds, 4)
-    mode = "references" if reference else "first frame"
-    return total, f"HeyGen Video 1 ({mode}) · {duration_seconds}s × ${rate}/s @ {resolution} (estimate)"
-
-
-def video_cost_fal_seedance_r2v(
+def video_cost_fal_reference(
     model_key: str,
     duration_seconds: int,
     resolution: str = "720p",
 ) -> tuple[float, str]:
-    """Cost for Seedance reference-to-video via fal (the audio-sync path).
-
-    Distinct from `video_cost()` because the same model on OpenRouter (I2V)
-    vs fal (R2V) bills very differently. The user opted into this path by
-    setting `audio_sync_enabled=True` on the scene; estimate the fal route
-    separately from the OpenRouter I2V route.
-    """
-    cfg = VIDEO_MODELS.get(model_key, {})
-    table = cfg.get("audio_pricing") or {"720p": 0.30}
+    """Estimate the fal song and image reference route at its own rate."""
+    cfg = VIDEO_MODELS[model_key]
+    table = cfg["audio_pricing"]
     rate = table.get(resolution) or next(iter(table.values()))
     total = round(rate * duration_seconds, 4)
     name = cfg.get("name", model_key)
@@ -98,12 +81,6 @@ def video_cost_fal_frame_audio(
 
 # Retained for callers of the previously Wan-only rate helper.
 video_cost_fal_wan_audio = video_cost_fal_frame_audio
-
-
-def music_cost(source: str) -> tuple[float, str]:
-    if source != "suno":
-        raise ValueError(f"Unknown music-generation source: {source}")
-    return MUSIC_SUNO_USD, "Suno V5.5 · 1 song"
 
 
 def transcription_cost(duration_seconds: float) -> tuple[float, str]:

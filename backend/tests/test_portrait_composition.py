@@ -30,7 +30,7 @@ def test_portrait_requests_square_single_view_and_keeps_description(test_engine,
     monkeypatch.setattr(projects.openrouter, "generate_image", fake_generate)
     monkeypatch.setattr(projects, "validate_media_async", fake_validate)
     monkeypatch.setattr(projects, "upload_destination", lambda *args: str(tmp_path / "portrait.jpg"))
-    asyncio.run(projects._generate_portrait_bg(character_id, "gemini-3.1-flash-image"))
+    asyncio.run(projects._generate_portrait_bg(character_id, "nano-banana-3"))
 
     prompt, _, options = submitted[0]
     assert options["aspect_ratio"] == "1:1"

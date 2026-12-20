@@ -13,7 +13,7 @@ async def test_chat_billing_uses_provider_reported_cost(monkeypatch):
         def json(self):
             return {
                 "id": "gen-chat-123",
-                "model": "google/gemini-3.1-pro-preview",
+                "model": "google/gemini-3.5-flash-lite",
                 "choices": [{"message": {"content": "ok"}}],
                 "usage": {
                     "prompt_tokens": 6867,
@@ -60,13 +60,7 @@ async def test_image_generation_returns_provider_reported_cost(monkeypatch):
         def json(self):
             return {
                 "id": "gen-image-123",
-                "choices": [{
-                    "message": {
-                        "images": [{
-                            "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
-                        }],
-                    },
-                }],
+                "data": [{"b64_json": encoded}],
                 "usage": {
                     "prompt_tokens": 390,
                     "completion_tokens": 1518,
@@ -89,7 +83,7 @@ async def test_image_generation_returns_provider_reported_cost(monkeypatch):
 
     monkeypatch.setattr(openrouter.httpx, "AsyncClient", Client)
 
-    result = await openrouter.generate_image("test", "gemini-3-pro-image")
+    result = await openrouter.generate_image("test", "nano-banana-3")
 
     assert result.data == b"image-bytes"
     assert result.cost_usd == pytest.approx(0.138)

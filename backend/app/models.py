@@ -20,8 +20,8 @@ class Project(SQLModel, table=True):
     scene_timing_plan_json: Optional[str] = None
     scene_plan_token: Optional[str] = None
     scene_plan_claim: Optional[str] = None
-    default_image_model: str = "gemini-3.1-flash-image"
-    default_video_model: str = "wan-3.0"
+    default_image_model: str = "nano-banana-3"
+    default_video_model: str = "happywan"
     default_video_resolution: str = "720p"
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
@@ -49,7 +49,7 @@ class Song(SQLModel, table=True):
     project_id: int = Field(foreign_key="project.id", index=True)
     title: str
     artist: Optional[str] = None
-    # source: "suno" | "upload"
+    # Keep historical sources readable. New songs are uploaded.
     source: str = Field(default="upload")
     file_path: Optional[str] = None
     duration: Optional[float] = None
@@ -64,7 +64,7 @@ class Song(SQLModel, table=True):
     sections_json: Optional[str] = None
     # JSON string: {theme, narrative, mood, visual_world, characters_in_lyrics, suggested_visual_style}
     theme_analysis: Optional[str] = None
-    # status: "pending" | "generating" | "analyzing" | "ready" | "error"
+    # status: "pending" | "analyzing" | "ready" | "error"
     status: str = Field(default="pending")
     error_message: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
@@ -100,7 +100,7 @@ class CharacterAsset(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     character_id: int = Field(foreign_key="character.id", index=True)
     file_path: str
-    model_used: Optional[str] = None  # e.g. "gemini-3.1-flash-image" or "uploaded"
+    model_used: Optional[str] = None  # e.g. "nano-banana-3" or "uploaded"
     cost_usd: float = Field(default=0.0)
     is_active: bool = Field(default=True, index=True)
     # Snapshot of `Character.description` at the moment this portrait was
@@ -127,8 +127,8 @@ class Scene(SQLModel, table=True):
     image_prompt: Optional[str] = None
     reference_image_path: Optional[str] = None
     video_path: Optional[str] = None
-    video_model: str = Field(default="wan-3.0")
-    image_model: str = Field(default="gemini-3.1-flash-image")
+    video_model: str = Field(default="happywan")
+    image_model: str = Field(default="nano-banana-3")
     image_model_override: bool = False
     video_model_override: bool = False
     resolution: str = Field(default="720p")  # 720p / 1080p / 4K — must be supported by chosen video_model
@@ -277,7 +277,7 @@ class GenerationJob(SQLModel, table=True):
     # job_type: "image" | "video" | "music" | "transcription" | "llm_plan"
     #         | "llm_expand" | "assembly"
     job_type: str
-    # provider: "openrouter" | "fal" | "suno" | "ffmpeg"
+    # Historical job providers are kept for cost reporting.
     provider: str = Field(default="openrouter")
     external_id: Optional[str] = None
     # Immutable provider request/submission snapshot used to reconcile jobs

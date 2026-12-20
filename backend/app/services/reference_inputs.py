@@ -42,7 +42,7 @@ def unique_paths(paths) -> list[str]:
     return result
 
 
-def reference_prompt(prompt: str, paths: list[str], references: list[dict], *, picture: bool = False) -> str:
+def reference_prompt(prompt: str, paths: list[str], references: list[dict]) -> str:
     """Label only images actually sent, retaining their payload index."""
     lines = []
     for reference in references:
@@ -51,7 +51,7 @@ def reference_prompt(prompt: str, paths: list[str], references: list[dict], *, p
                       if os.path.normcase(os.path.realpath(item)) == path), None)
         if index is None:
             raise RuntimeError("A selected scene reference was not included in the generation inputs.")
-        image = f"<Picture {index}>" if picture else f"Image {index}"
+        image = f"Image {index}"
         label = reference["label"].strip()
         if reference["role"] == "location":
             lines.append(

@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from sqlmodel import Session, select
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 
 from app.database import get_session, engine
@@ -24,7 +24,7 @@ from app.services.media_files import storage_path_is_safe
 router = APIRouter()
 
 
-def _claim_scene_run(db: Session, scene_id: int, phase: str) -> str | None:
+def _claim_scene_run(db: Session, scene_id: int, phase: str, *, commit: bool = True) -> str | None:
     """Atomically claim a scene so retries cannot queue duplicate paid work."""
     run_id = uuid.uuid4().hex
     result = db.exec(
@@ -45,7 +45,8 @@ def _claim_scene_run(db: Session, scene_id: int, phase: str) -> str | None:
     if result.rowcount != 1:
         db.rollback()
         return None
-    db.commit()
+    if commit:
+        db.commit()
     return run_id
 
 
@@ -58,13 +59,16 @@ class GenerateSceneRequest(BaseModel):
 class GenerateBatchRequest(BaseModel):
     project_id: int
     scene_ids: Optional[List[int]] = None  # None = all pending scenes
+    max_estimated_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     force: bool = False
     phase: str = "all"   # "image" | "video" | "all"
 
 
 def _batch_scenes(db: Session, req: GenerateBatchRequest) -> list[Scene]:
-    if req.scene_ids:
+    if req.scene_ids is not None:
         requested = set(req.scene_ids)
+        if not requested:
+            return []
         scenes = db.exec(
             select(Scene).where(
                 Scene.project_id == req.project_id,
@@ -102,7 +106,7 @@ def preflight_batch_generation(
         raise HTTPException(400, "phase must be one of: image, video, all")
     if not db.get(Project, req.project_id):
         raise HTTPException(404, "Project not found")
-    release_stale_project_claims(req.project_id, db)
+    # Preview is also used by read-only clients. Recover claims only when queuing work.
     reports = [
         scene_generation_preflight(
             scene,
@@ -147,7 +151,7 @@ async def cancel_scene_generation(scene_id: int, db: Session = Depends(get_sessi
     return {
         "message": (
             "Cancel requested. fal jobs will be cancelled upstream; "
-            "OpenRouter and HeyGen polling will stop and keep the saved job resumable."
+            "OpenRouter polling will stop and the saved job will remain available to resume."
         ),
         "scene_id": scene_id,
     }
@@ -207,6 +211,26 @@ async def trigger_batch_generation(
     if not db.get(Project, req.project_id):
         raise HTTPException(404, "Project not found")
     release_stale_project_claims(req.project_id, db)
+    try:
+        if req.max_estimated_usd is not None:
+            # SQLite normally waits for the first UPDATE to lock writers. Reserve
+            # the writer before pricing so concurrent edits cannot change the bill.
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            db.expire_all()
+        runs = _prepare_batch(db, req)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    if runs:
+        background_tasks.add_task(_run_generation_batch, runs, req.phase, req.force)
+    return {"message": f"Queued {len(runs)} scenes ({req.phase})",
+            "scene_ids": [scene_id for scene_id, _, _ in runs], "phase": req.phase}
+
+
+def _prepare_batch(db: Session, req: GenerateBatchRequest) -> list[tuple[int, str, int | None]]:
+    """Validate and claim the entire selection before any worker is scheduled."""
     scenes = _batch_scenes(db, req)
     reports = [
         scene_generation_preflight(
@@ -218,6 +242,20 @@ async def trigger_batch_generation(
         for scene in scenes
     ]
     blocked = [report for report in reports if not report["ready"]]
+    if req.max_estimated_usd is not None:
+        # Recheck just before claiming scenes, including changes since the client preview.
+        if req.scene_ids is not None and len(scenes) != len(set(req.scene_ids)):
+            raise HTTPException(409, "Scene selection changed. Run preflight again.")
+        if not req.force:
+            for scene, report in zip(scenes, reports):
+                if report["resuming"]:
+                    continue
+                exists = bool(scene.reference_image_path) if req.phase == "image" else scene.status == "done"
+                if exists:
+                    raise HTTPException(409, f"Scene {scene.order} already has a result. Use force for a replacement.")
+        estimate = round(sum(report["estimated_cost"] for report in reports), 4)
+        if estimate > req.max_estimated_usd:
+            raise HTTPException(409, f"Current estimate of USD {estimate} exceeds the approved estimate. Run preflight again.")
     if blocked:
         summary = " | ".join(
             f"Scene {report['scene_order']}: {', '.join(report['errors'])}"
@@ -227,14 +265,13 @@ async def trigger_batch_generation(
             summary += f" | plus {len(blocked) - 5} more blocked scene(s)"
         raise HTTPException(400, f"Generation preflight failed. {summary}")
 
-    queued = []
     runs = []
     previous_by_order: dict[int, int] = {}
     resuming_ids = {report["scene_id"] for report in reports if report["resuming"]}
     for scene in scenes:
-        run_id = _claim_scene_run(db, scene.id, req.phase)
+        run_id = _claim_scene_run(db, scene.id, req.phase, commit=False)
         if not run_id:
-            continue
+            raise HTTPException(409, "Another request claimed a selected scene. Nothing queued. Run preflight again.")
         dependency = (
             previous_by_order.get(scene.order - 1)
             if scene.chain_from_prev and req.phase != "image" and scene.id not in resuming_ids
@@ -242,12 +279,7 @@ async def trigger_batch_generation(
         )
         runs.append((scene.id, run_id, dependency))
         previous_by_order[scene.order] = scene.id
-        queued.append(scene.id)
-
-    if runs:
-        background_tasks.add_task(_run_generation_batch, runs, req.phase, req.force)
-
-    return {"message": f"Queued {len(queued)} scenes ({req.phase})", "scene_ids": queued, "phase": req.phase}
+    return runs
 
 
 async def _run_generation_batch(

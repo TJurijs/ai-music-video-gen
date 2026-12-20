@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from app.database import get_session, engine
 from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob
-from app.config import settings
+from app.config import AssistantModel, settings
 from app.services import openrouter, pricing
 from app.services.image_models import image_extension, validate_image_model
 from app.services.urls import to_storage_url
@@ -225,7 +225,7 @@ def create_project(data: ProjectCreate, db: Session = Depends(get_session)):
 
 class ExpandStyleRequest(BaseModel):
     style: str
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
 
 
 @router.post("/expand-style")
@@ -664,7 +664,7 @@ def delete_character_portrait(project_id: int, char_id: int, asset_id: int, db: 
 # AI Expand for character description — deepen it and align with style + song
 # ---------------------------------------------------------------------------
 class ExpandCharacterRequest(BaseModel):
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
 
 
 @router.post("/{project_id}/characters/{char_id}/expand")
@@ -908,7 +908,7 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
 # Suggest characters with AI — uses song's theme analysis + visual style
 # ---------------------------------------------------------------------------
 class SuggestCharactersRequest(BaseModel):
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
     visual_style: Optional[str] = None
     count: int = 3
 

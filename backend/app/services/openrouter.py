@@ -1,4 +1,4 @@
-"""OpenRouter API client — covers video, image, audio, music, and LLM calls."""
+"""OpenRouter API client — covers video, image, audio, and LLM calls."""
 
 import asyncio
 import base64
@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlparse
-from app.config import settings, OPENROUTER_BASE
+from app.config import IMAGE_MODELS, OPENROUTER_BASE, assistant_model_id, settings
 from app.services.image_models import check_image_references, image_extension
 from app.services.provider_io import log_provider, RemoteJobFailedError, download_result, retry_delay
 
@@ -92,7 +92,7 @@ async def chat(messages: list, model: Optional[str] = None, json_mode: bool = Fa
     """Send a chat completion. Default timeout is 300s — large scene plans
     can produce 50KB+ JSON responses that take 60-120s on slower models."""
     _last_chat_billing.set(None)
-    model = model or settings.default_llm_model
+    model = assistant_model_id(settings.default_llm_model if model is None else model)
     payload: dict = {"model": model, "messages": messages}
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
@@ -122,7 +122,7 @@ async def chat(messages: list, model: Optional[str] = None, json_mode: bool = Fa
 
 
 # ---------------------------------------------------------------------------
-# Image generation (dedicated Images API and existing image-capable chat models)
+# Image generation (OpenRouter Images API)
 # ---------------------------------------------------------------------------
 
 def _image_payload(prompt: str, config: dict, references: list[str], aspect_ratio: str | None) -> dict:
@@ -131,26 +131,14 @@ def _image_payload(prompt: str, config: dict, references: list[str], aspect_rati
         {"type": "image_url", "image_url": {"url": _data_url_from_path(path)}}
         for path in references
     ]
-    if config["route"] == "images":
-        payload = {"model": config["model_id"], "prompt": prompt, "n": 1}
-        if images:
-            payload["input_references"] = images
-        if aspect_ratio:
-            payload["aspect_ratio"] = aspect_ratio
-        for option in ("resolution", "quality"):
-            if config.get(option):
-                payload[option] = config[option]
-        return payload
-
+    payload = {"model": config["model_id"], "prompt": prompt, "n": 1}
+    if images:
+        payload["input_references"] = images
     if aspect_ratio:
-        prompt += f"\n\nOUTPUT FORMAT: Render a single image filling the {aspect_ratio} frame."
-    payload = {
-        "model": config["model_id"],
-        "modalities": ["image"],
-        "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, *images] if images else prompt}],
-    }
-    if aspect_ratio:
-        payload["image_config"] = {"aspect_ratio": aspect_ratio}
+        payload["aspect_ratio"] = aspect_ratio
+    for option in ("resolution", "quality"):
+        if config.get(option):
+            payload[option] = config[option]
     return payload
 
 
@@ -185,29 +173,16 @@ async def generate_image(
     model: Optional[str] = None,
     reference_image_paths: Optional[list[str]] = None,
     aspect_ratio: Optional[str] = None,
-    _retry_count: int = 0,
-    _accumulated_cost: float = 0.0,
-    allow_text_retry: bool = False,
 ) -> ImageGenerationResult:
-    """Return one image plus OpenRouter's authoritative billed usage.
-
-    Never submit a second potentially billable request by default. The
-    optional retry applies only to text-only legacy chat responses.
-    """
-    from app.config import IMAGE_MODELS
-    model_key = model or settings.default_image_model
+    """Request one image once and retain the billed usage, including malformed output."""
+    model_key = settings.default_image_model if model is None else model
     model_cfg = IMAGE_MODELS.get(model_key)
     if not model_cfg or model_cfg.get("available") is False:
-        raise ValueError(
-            (model_cfg or {}).get("unavailable_reason")
-            or f"Image model '{model_key}' is unavailable. Choose an available image model."
-        )
-    direct = model_cfg["route"] == "images"
-    endpoint = "images" if direct else "chat/completions"
+        raise ValueError(f"Image model '{model_key}' is unavailable. Choose an available image model.")
     payload = await asyncio.to_thread(_image_payload, prompt, model_cfg, reference_image_paths or [], aspect_ratio)
-    async with httpx.AsyncClient(timeout=300 if direct else 120) as client:
+    async with httpx.AsyncClient(timeout=300) as client:
         r = await client.post(
-            f"{OPENROUTER_BASE}/{endpoint}",
+            f"{OPENROUTER_BASE}/images",
             headers=_headers(),
             json=payload,
         )
@@ -223,110 +198,19 @@ async def generate_image(
             raise ImageGenerationError("Invalid image response. Check OpenRouter history before submitting again.")
 
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    response_cost_raw = usage.get("cost")
-    response_cost = (
-        float(response_cost_raw)
-        if isinstance(response_cost_raw, (int, float))
-        else 0.0
-    )
-    total_cost = _accumulated_cost + response_cost
-    billed_cost = round(total_cost, 6) if isinstance(response_cost_raw, (int, float)) or _accumulated_cost > 0 else None
+    response_cost = usage.get("cost")
+    billed_cost = round(float(response_cost), 6) if isinstance(response_cost, (int, float)) else None
     generation_id = data.get("id") if isinstance(data.get("id"), str) else None
-    if direct:
-        # We request buffered inline data, avoiding expiring file URLs.
-        try:
-            pixels = base64.b64decode(data["data"][0]["b64_json"], validate=True)
-            if not pixels:
-                raise ValueError("Empty result")
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
-            raise ImageGenerationError(
-                f"{model_cfg['name']} returned no usable image. Check provider history before trying again.",
-                cost_usd=billed_cost, generation_id=generation_id, usage=usage,
-            ) from exc
-        return ImageGenerationResult(pixels, billed_cost, generation_id, usage)
     try:
-        msg = data["choices"][0]["message"]
-        if not isinstance(msg, dict):
-            raise TypeError("Expected an image response message")
-    except (KeyError, IndexError, TypeError) as exc:
-        raise ImageGenerationError("The image provider returned no usable response message.",
-            cost_usd=billed_cost, generation_id=generation_id, usage=usage) from exc
-
-    async def result_from_url(url: str) -> ImageGenerationResult:
-        try:
-            pixels = await _bytes_from_url(url)
-        except Exception as exc:
-            raise ImageGenerationError(f"Could not retrieve the generated image: {str(exc)[:200]}",
-                cost_usd=billed_cost, generation_id=generation_id, usage=usage) from exc
-        return ImageGenerationResult(
-            data=pixels,
-            cost_usd=billed_cost,
-            generation_id=generation_id,
-            usage=usage,
-        )
-
-    # Gemini & some OpenAI image models return images in a separate `images` array
-    # on the message, not inside `content`. Check there first.
-    images = msg.get("images")
-    if isinstance(images, list):
-        for part in images:
-            if isinstance(part, dict):
-                url = (part.get("image_url") or {}).get("url") or part.get("url")
-                if url:
-                    return await result_from_url(url)
-
-    # Fallback: content is a list of parts (older format)
-    content = msg.get("content")
-    if isinstance(content, list):
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "image_url":
-                url = (part.get("image_url") or {}).get("url")
-                if url:
-                    return await result_from_url(url)
-
-    # Fallback: content is a base64 data URL string
-    if isinstance(content, str) and content.startswith("data:"):
-        return await result_from_url(content)
-
-    # A missing image alone is insufficient evidence of moderation.
-    if msg.get("refusal") or data["choices"][0].get("finish_reason") == "content_filter":
+        pixels = base64.b64decode(data["data"][0]["b64_json"], validate=True)
+        if not pixels:
+            raise ValueError("Empty result")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise ImageGenerationError(
-            f"{model_cfg['name']} refused the content. Review the image prompt and references.",
+            f"{model_cfg['name']} returned no usable image. Check provider history before trying again.",
             cost_usd=billed_cost, generation_id=generation_id, usage=usage,
-        )
-    is_text_only = isinstance(content, str) and content and not content.startswith("data:")
-    if is_text_only and _retry_count < 1 and allow_text_retry:
-        retry_prompt = (
-            "OUTPUT IMAGE ONLY. Do not respond with any text. Generate the "
-            "following as an image file:\n\n" + prompt
-        )
-        return await generate_image(
-            retry_prompt,
-            model=model,
-            reference_image_paths=reference_image_paths,
-            aspect_ratio=aspect_ratio,
-            _retry_count=_retry_count + 1,
-            _accumulated_cost=total_cost,
-            allow_text_retry=allow_text_retry,
-        )
-
-    problem = "text only" if is_text_only else "no usable image"
-    raise ImageGenerationError(
-        f"{model_cfg['name']} returned {problem}. Review the image prompt or choose another model. "
-        "Check provider history before submitting again.",
-        cost_usd=billed_cost, generation_id=generation_id, usage=usage,
-    )
-
-
-async def _bytes_from_url(url: str) -> bytes:
-    """Resolve a data: URL or remote URL to raw bytes."""
-    if url.startswith("data:"):
-        _, b64 = url.split(",", 1)
-        return base64.b64decode(b64)
-    async with httpx.AsyncClient(timeout=60) as dl:
-        resp = await dl.get(url)
-        resp.raise_for_status()
-        return resp.content
+        ) from exc
+    return ImageGenerationResult(pixels, billed_cost, generation_id, usage)
 
 
 # ---------------------------------------------------------------------------

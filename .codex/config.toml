@@ -1,0 +1,4 @@
+[mcp_servers.music-video-studio]
+command = "python"
+args = ["studio.py", "mcp"]
+startup_timeout_sec = 20

@@ -1,9 +1,11 @@
 import asyncio
-import json
+import io
+import wave
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks, HTTPException, UploadFile
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -12,7 +14,7 @@ from app.config import settings
 from app.routers.generation import trigger_assembly
 from app.routers.scenes import GenerateBatchRequest, generate_scene_batch
 from app.routers import songs as songs_router
-from app.services import openrouter, scene_planner, suno
+from app.services import scene_planner
 from app.services.versioning import make_active
 
 
@@ -200,81 +202,84 @@ async def test_fal_cancellation_keeps_remote_handle_when_unconfirmed(monkeypatch
         await fal_client.poll(submission, is_cancelled=lambda: True)
 
 
+def test_only_upload_and_analysis_can_start_song_work():
+    routes = {route.path for route in songs_router.router.routes if "POST" in route.methods}
+    assert routes == {"/upload", "/{song_id}/analyze"}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("writer,fail_analysis", [(None, False), ("google/gemini-helium", False), ("google/gemini-4-neon", True)])
-async def test_suno_retry_polls_saved_task_without_resubmitting(
-    test_engine, tmp_path: Path, monkeypatch, writer, fail_analysis,
-):
-    monkeypatch.setattr(songs_router, "engine", test_engine)
-    monkeypatch.setattr(settings, "storage_dir", str(tmp_path / "storage"))
-    calls: list[str] = []
-
-    async def submit_song(**_kwargs):
-        raise AssertionError("resume must not submit a second Suno task")
-
-    async def poll_song(task_id):
-        calls.append(task_id)
-        return {
-            "audio_url": "https://provider.invalid/song.mp3",
-            "lyrics": "saved lyrics",
-        }
-
-    async def download(_url, destination):
-        Path(destination).write_bytes(b"audio")
-
-    async def validate(_path, _kind):
-        return {}
-
-    analysis_calls = []
-
-    async def skip_analysis(_song_id, llm_model=None):
-        analysis_calls.append((_song_id, llm_model))
-        if fail_analysis:
-            raise RuntimeError("Analysis unavailable")
-
-    monkeypatch.setattr(suno, "submit_song", submit_song)
-    monkeypatch.setattr(suno, "poll_song", poll_song)
-    monkeypatch.setattr(openrouter, "download_file", download)
-    monkeypatch.setattr(songs_router, "validate_media_async", validate)
-    monkeypatch.setattr(songs_router, "_analyze_song_bg", skip_analysis)
-
+async def test_song_upload_preserves_audio_and_queues_analysis_once(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    analysis = AsyncMock()
+    monkeypatch.setattr(songs_router, "_analyze_song_bg", analysis)
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as track:
+        track.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        track.writeframes(b"\x00\x00" * 8000)
+    original = audio.getvalue()
+    audio.seek(0)
     with Session(test_engine) as db:
-        project = Project(name="Song resume")
+        project = Project(name="New upload")
         db.add(project)
         db.commit()
-        db.refresh(project)
+        tasks = BackgroundTasks()
+        result = await songs_router.upload_song(
+            project.id, "Track", tasks, UploadFile(audio, filename="track.wav"),
+            artist="Artist", db=db, llm_model="test-writer",
+        )
+        assert result["source"] == "upload" and result["status"] == "pending"
+        assert Path(result["file_path"]).read_bytes() == original
+        assert result["file_url"]
+        await tasks()
+        analysis.assert_awaited_once_with(result["id"], "test-writer")
+        assert not db.exec(select(GenerationJob)).all()
+
+
+@pytest.mark.asyncio
+async def test_existing_song_can_be_played_and_reanalyzed(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    track = tmp_path / "old-track.mp3"
+    track.write_bytes(b"existing song")
+    analysis = AsyncMock()
+    monkeypatch.setattr(songs_router, "_analyze_song_bg", analysis)
+    with Session(test_engine) as db:
+        project = Project(name="Existing project")
+        db.add(project)
+        db.commit()
         song = Song(
-            project_id=project.id,
-            title="Track",
-            source="suno",
-            status="error",
+            project_id=project.id, title="Saved song", source="legacy",
+            status="ready", file_path=str(track), lyrics="Original lyrics",
         )
         db.add(song)
         db.commit()
-        db.refresh(song)
-        job = GenerationJob(
-            project_id=project.id,
-            job_type="music",
-            provider="suno",
-            status="running",
-            external_id="suno-task-1",
-            request_json=json.dumps({"song_id": song.id, "request": {}}),
-            cost_usd=0.118,
-        )
-        db.add(job)
+        saved = songs_router.get_song(song.id, db)
+        assert "/storage/old-track.mp3" in saved["file_url"]
+        assert saved["lyrics"] == "Original lyrics"
+        tasks = BackgroundTasks()
+        result = await songs_router.retry_song_analysis(song.id, tasks, db, llm_model="test-writer")
+        assert result["song"]["status"] == "pending"
+        await tasks()
+        analysis.assert_awaited_once_with(song.id, "test-writer")
+        assert not db.exec(select(GenerationJob)).all()
+
+
+@pytest.mark.asyncio
+async def test_missing_track_does_not_queue_provider_work(test_engine, tmp_path):
+    with Session(test_engine) as db:
+        project = Project(name="Missing audio")
+        db.add(project)
         db.commit()
-        song_id = song.id
-        job_id = job.id
-
-    await songs_router._generate_and_analyze_bg(song_id, None, llm_model=writer)
-    assert analysis_calls == [(song_id, writer)]
-
-    with Session(test_engine) as verify:
-        saved_song = verify.get(Song, song_id)
-        saved_job = verify.get(GenerationJob, job_id)
-        assert calls == ["suno-task-1"]
-        assert saved_song.file_path and Path(saved_song.file_path).is_file()
-        assert saved_song.lyrics == "saved lyrics"
-        assert saved_job.status == "completed"
-        if fail_analysis:
-            assert "Retry analysis" in saved_song.error_message
+        song = Song(
+            project_id=project.id, title="Old song", source="legacy",
+            status="error", file_path=str(tmp_path / "missing.mp3"),
+        )
+        db.add(song)
+        db.commit()
+        tasks = BackgroundTasks()
+        with pytest.raises(HTTPException) as error:
+            await songs_router.retry_song_analysis(song.id, tasks, db)
+        assert error.value.status_code == 400
+        assert "upload a saved copy" in error.value.detail
+        assert song.status == "error"
+        assert not tasks.tasks
+        assert not db.exec(select(GenerationJob)).all()

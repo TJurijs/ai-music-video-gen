@@ -12,17 +12,17 @@ from app.routers.scenes import SceneCreate, SceneUpdate, SceneTimingUpdate, crea
 
 
 def setup_project(db, tmp_path, *, duration=8):
-    project = Project(name="Defaults", default_video_model="wan-3.0", default_video_resolution="720p")
+    project = Project(name="Defaults", default_video_model="happywan", default_video_resolution="720p")
     db.add(project); db.flush()
     scenes = []
     for index, override in enumerate((False, True)):
         video = tmp_path / f"original-{index}.mp4"
         video.write_bytes(f"original {index}".encode())
         scene = Scene(project_id=project.id, order=index + 1, audio_start=index * duration, audio_end=(index + 1) * duration,
-                      video_model="wan-3.0", resolution="720p", video_model_override=override,
+                      video_model="happywan", resolution="720p", video_model_override=override,
                       status="done", video_path=str(video), video_prompt="Keep this original motion")
         db.add(scene); db.flush()
-        db.add(SceneAsset(scene_id=scene.id, asset_type="video", file_path=str(video), model_used="wan-3.0",
+        db.add(SceneAsset(scene_id=scene.id, asset_type="video", file_path=str(video), model_used="happywan",
                           metadata_json='{"resolution":"720p","source":"original"}'))
         scenes.append(scene)
     db.commit()
@@ -39,23 +39,23 @@ def persisted_state(db):
 
 def test_create_inherits_defaults_and_explicit_choice_becomes_override(test_engine):
     with Session(test_engine) as db:
-        project = Project(name="New shots", default_video_model="wan-3.0", default_video_resolution="1080p")
+        project = Project(name="New shots", default_video_model="happywan", default_video_resolution="1080p")
         db.add(project); db.commit()
         inherited = create_scene(SceneCreate(project_id=project.id, order=1, audio_start=0, audio_end=15), db)
-        assert (inherited.video_model, inherited.resolution, inherited.video_model_override) == ("wan-3.0", "1080p", False)
+        assert (inherited.video_model, inherited.resolution, inherited.video_model_override) == ("happywan", "1080p", False)
         explicit = create_scene(SceneCreate(project_id=project.id, order=2, audio_start=15, audio_end=30,
-                                            video_model="seedance-2.0-fast", resolution="720p"), db)
-        assert (explicit.video_model, explicit.video_model_override) == ("seedance-2.0-fast", True)
+                                            video_model="seedance-2.6", resolution="720p"), db)
+        assert (explicit.video_model, explicit.video_model_override) == ("seedance-2.6", True)
 
 
 def test_new_scene_partial_quality_override_keeps_project_video_model(test_engine):
     with Session(test_engine) as db:
-        project = Project(name="Partial settings", default_video_model="wan-3.0", default_video_resolution="720p")
+        project = Project(name="Partial settings", default_video_model="happywan", default_video_resolution="720p")
         db.add(project); db.commit()
         scene = create_scene(SceneCreate(project_id=project.id, order=1, audio_start=0, audio_end=15,
                                         resolution="1080p"), db)
-        assert (scene.video_model, scene.resolution, scene.video_model_override) == ("wan-3.0", "1080p", True)
-        assert (project.default_video_model, project.default_video_resolution) == ("wan-3.0", "720p")
+        assert (scene.video_model, scene.resolution, scene.video_model_override) == ("happywan", "1080p", True)
+        assert (project.default_video_model, project.default_video_resolution) == ("happywan", "720p")
 
 
 def test_default_changes_preserve_overrides_and_all_existing_variants(test_engine, tmp_path):
@@ -64,12 +64,43 @@ def test_default_changes_preserve_overrides_and_all_existing_variants(test_engin
         before = persisted_state(db)
         update_project(project.id, ProjectUpdate(default_video_model="ltx-2.5-fast", default_video_resolution="1080p"), db)
         assert (inherited.video_model, inherited.resolution, inherited.audio_sync_enabled, inherited.video_model_override) == ("ltx-2.5-fast", "1080p", True, False)
-        assert (override.video_model, override.resolution, override.audio_sync_enabled, override.video_model_override) == ("wan-3.0", "720p", False, True)
+        assert (override.video_model, override.resolution, override.audio_sync_enabled, override.video_model_override) == ("happywan", "720p", False, True)
         assert persisted_state(db)["assets"] == before["assets"]
         for index, scene in enumerate((inherited, override)):
             assert scene.status == "done" and scene.video_prompt == "Keep this original motion"
             assert scene.video_path == str(tmp_path / f"original-{index}.mp4")
             assert (tmp_path / f"original-{index}.mp4").read_bytes() == f"original {index}".encode()
+
+
+@pytest.mark.parametrize("external_id", [None, "provider-job"])
+def test_retired_provider_keeps_history_without_offering_a_retry(test_engine, tmp_path, monkeypatch, external_id):
+    from app import database
+    from app.main import _reset_zombie_scenes
+    from app.routers.generation import get_project_costs
+    from app.services.generation_service import scene_generation_preflight
+
+    monkeypatch.setattr(database, "engine", test_engine)
+    with Session(test_engine) as db:
+        project, (scene, _) = setup_project(db, tmp_path)
+        scene.video_model = "retired-video"
+        scene.status = "generating_video"
+        db.add(scene)
+        job = GenerationJob(project_id=project.id, scene_id=scene.id, job_type="video",
+                            provider="retired", status="running", external_id=external_id,
+                            request_json='{"payload":{}}', cost_usd=1.50)
+        db.add(job)
+        db.commit()
+        before = get_project_costs(project.id, db)
+        _reset_zombie_scenes()
+        db.refresh(scene)
+        db.refresh(job)
+        assert job.status == "failed" and job.external_id == external_id
+        assert scene.status == "error" and "retired" in scene.error_message
+        assert get_project_costs(project.id, db) == before
+        assert scene.video_path == str(tmp_path / "original-0.mp4")
+        report = scene_generation_preflight(scene, db, phase="video")
+        assert not report["ready"] and not report["resuming"]
+        assert any("Unknown video model" in error for error in report["errors"])
 
 
 def test_kling_project_default_uses_a_frame_even_when_cast_references_are_supported(test_engine, tmp_path):
@@ -78,8 +109,8 @@ def test_kling_project_default_uses_a_frame_even_when_cast_references_are_suppor
         scene.video_reference_mode = "character"
         db.add(scene)
         db.commit()
-        update_project(project.id, ProjectUpdate(default_video_model="kling-o3-standard-fal"), db)
-        assert scene.video_model == "kling-o3-standard-fal"
+        update_project(project.id, ProjectUpdate(default_video_model="kling-o3-pro-fal", default_video_resolution="1080p"), db)
+        assert scene.video_model == "kling-o3-pro-fal"
         assert scene.video_reference_mode == "frame"
 
 
@@ -89,10 +120,10 @@ def test_explicit_quality_detaches_then_reset_rejoins_defaults(test_engine, tmp_
         before_assets = persisted_state(db)["assets"]
         update_scene(scene.id, SceneUpdate(resolution="1080p"), db)
         assert scene.video_model_override and scene.resolution == "1080p"
-        update_project(project.id, ProjectUpdate(default_video_model="seedance-2.0-fast"), db)
-        assert scene.video_model == "wan-3.0"
+        update_project(project.id, ProjectUpdate(default_video_model="seedance-2.6"), db)
+        assert scene.video_model == "happywan"
         update_scene(scene.id, SceneUpdate(video_model_override=False), db)
-        assert (scene.video_model, scene.resolution, scene.video_model_override) == ("seedance-2.0-fast", "720p", False)
+        assert (scene.video_model, scene.resolution, scene.video_model_override) == ("seedance-2.6", "720p", False)
         assert persisted_state(db)["assets"] == before_assets
         assert scene.status == "done"
 
@@ -106,18 +137,18 @@ def test_bulk_defaults_reset_overrides_and_report_incompatible_scenes(test_engin
         db.add_all([short, override]); db.commit()
         before = persisted_state(db)
         result = update_project(project_id, ProjectUpdate(
-            default_image_model="gemini-3-pro-image",
-            default_video_model="seedance-2.5-fal", default_video_resolution="1080p",
+            default_image_model="gpt-image-2.6-sunburst",
+            default_video_model="h3-max-director", default_video_resolution="1080p",
             apply_defaults_to_all_scenes=True,
         ), db)
         report = result["defaults_application"]
         assert report["image_scenes"] == 2 and report["video_scenes"] == 1
         assert [item["order"] for item in report["skipped_video"]] == [1]
         assert "3s" in report["skipped_video"][0]["reason"]
-        assert short.video_model == "wan-3.0" and short.video_model_override
-        assert (override.video_model, override.resolution, override.audio_sync_enabled) == ("seedance-2.5-fal", "1080p", True)
+        assert short.video_model == "happywan" and short.video_model_override
+        assert (override.video_model, override.resolution, override.audio_sync_enabled) == ("h3-max-director", "1080p", True)
         assert not override.video_model_override
-        assert all(scene.image_model == "gemini-3-pro-image" and not scene.image_model_override
+        assert all(scene.image_model == "gpt-image-2.6-sunburst" and not scene.image_model_override
                    for scene in (short, override))
         after = persisted_state(db)
         assert after["assets"] == before["assets"]
@@ -131,12 +162,12 @@ def test_incompatible_default_change_is_atomic_even_with_image_change(test_engin
         project, (scene, _) = setup_project(db, tmp_path, duration=15)
         before = persisted_state(db)
         with pytest.raises(HTTPException) as rejected:
-            update_project(project.id, ProjectUpdate(default_video_model="veo-3.1", default_image_model="gemini-3-pro-image"), db)
+            update_project(project.id, ProjectUpdate(default_video_model="ltx-2.5-pro", default_image_model="gpt-image-2.6-sunburst"), db)
         assert rejected.value.status_code == 400 and "Scene 1" in str(rejected.value.detail)
         assert persisted_state(db) == before
 
 
-@pytest.mark.parametrize("busy", ["local", "remote", "heygen-uncertain"])
+@pytest.mark.parametrize("busy", ["local", "remote", "fal-uncertain"])
 def test_default_changes_block_during_generation_or_saved_provider_job(test_engine, tmp_path, busy):
     with Session(test_engine) as db:
         project, (scene, _) = setup_project(db, tmp_path)
@@ -148,9 +179,9 @@ def test_default_changes_block_during_generation_or_saved_provider_job(test_engi
             db.add(scene)
         else:
             db.add(GenerationJob(project_id=project.id, scene_id=scene.id, job_type="video", status="running",
-                                 provider="heygen" if busy == "heygen-uncertain" else "openrouter",
-                                 external_id=None if busy == "heygen-uncertain" else "saved-provider-job",
-                                 request_json='{"idempotency_key":"recover-me"}' if busy == "heygen-uncertain" else None))
+                                 provider="fal" if busy == "fal-uncertain" else "openrouter",
+                                 external_id=None if busy == "fal-uncertain" else "saved-provider-job",
+                                 request_json='{"submission":{"request_id":"recover-me"}}' if busy == "fal-uncertain" else None))
         db.commit()
         before = persisted_state(db)
         with pytest.raises(HTTPException) as rejected:
@@ -169,7 +200,7 @@ def test_default_and_aspect_change_validate_the_new_project_format(test_engine, 
 
 
 @pytest.mark.parametrize("patch", [
-    {"video_model": "kling-v3.0-pro"},
+    {"video_model": "grok-imagine-video-1.5-lite"},
     {"audio_sync_enabled": True},
     {"video_reference_mode": "character"},
 ])

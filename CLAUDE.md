@@ -17,30 +17,18 @@ song muxed in.
 `backend/app/services/video_capabilities.py` describes the combinations
 the app actually submits; `/api/models` exposes them as `routes` for the UI.
 Provider catalog flags alone do not prove that an input is connected.
-- **OpenRouter:** first-frame mode, or separate character-reference mode
-  where supported. These modes are exclusive. Wan 3.0 frame mode also
-  accepts an optional target end frame, with audio reference off.
-- **fal audio reference:** Wan 2.7 and LTX 2.5 Fast use a first frame plus
-  the scene's song segment. Wan 2.7 also accepts an optional target last frame
-  on this route. Seedance and Wan 3.0 audio routes use scene
-  images and character portraits as loose references, not exact first
-  frames. Image limits, lengths and qualities vary by route.
-- **HeyGen:** image-to-video or reference-to-video, with an optional song
-  reference. Read its connected route capabilities rather than assuming
-  OpenRouter or fal semantics.
-- **fal Kling 3.0 / O3:** separate provider keys. Frame mode combines the
-  first frame, optional last frame and up to 3 explicitly selected Elements.
-  Each Element pins a front image plus 1–3 additional images, either from
-  saved portrait assets or attached character snapshots grouped by name;
-  named locations/cast are never implicitly added. O3 supports entering
-  characters; V3 binding is intended for subjects visible in supplied frames.
-  O3 additionally accepts individual portrait/location images in `image_urls`,
-  together with the first frame. A lone attached character front view uses this
-  input and is labeled `@ImageN`; adding extra views under the same name creates
-  an `@ElementN` instead. The app limits O3 to 4 combined images/Elements, with
-  at most 3 multi-view Elements. V3 still requires complete multi-view Elements.
-  No uploaded audio, video Elements or generated sound are connected.
-  Preserve the saved payload and queue URLs on resume.
+- [The model guide](docs/MODEL_CATALOG.md) lists the active video, image
+  and planning choices. Keep saved work playable regardless of model availability.
+- OpenRouter uses frames or independent references. HappyWan through fal
+  accepts the song and reference images without fixed frame anchors.
+- H3 Max Turbo and Director take the song with first and optional last
+  frames. LTX 2.5 Fast and Pro accept the song and a first frame. Pro
+  also accepts first and last frames when song input is off.
+- Kling O3 Pro on fal combines the opening frame, optional last frame
+  and up to four explicitly selected references. A single portrait or
+  location uses `@ImageN`. Grouping 1–3 additional views with a frontal
+  portrait makes an `@ElementN`. At most three can be Elements. Kling 4
+  uses the frame-only endpoint. Preserve queue URLs and payloads on resume.
 
 **Shared visual inputs:** `SceneReference` stores immutable image snapshots from
 uploads, saved scene image versions, portrait versions, or a precise video timestamp
@@ -80,8 +68,8 @@ the original song is used during preview and final assembly.
 - **Frontend:** Next.js 16 App Router + React 19 + React Query + TypeScript
   + Tailwind; exact versions are in `frontend/package.json`.
 - **AI providers:** OpenRouter for LLM/image/standard video routes; fal for
-  supported audio-reference videos and word-level transcription; HeyGen
-  for its video routes. Provider credentials are configured separately.
+  supported audio-reference videos and word-level transcription.
+  Provider credentials are configured separately.
 - **Media tools:** ffmpeg + ffprobe (system binaries, must be on PATH)
 
 ---
@@ -370,7 +358,7 @@ multi-character scenes. The post-process lipsync models produce visible
 artifacts on music vocals (sustained notes, vibrato). All removed.
 
 Current audio-reference routes take song audio as a synthesis input, not
-a post-processing mouth overlay. The connected fal/HeyGen routes and their
+a post-processing mouth overlay. The connected fal routes and their
 input combinations are described in `video_capabilities.py`.
 
 Do not reintroduce the post-process lipsync path or OmniHuman. If you
@@ -387,13 +375,9 @@ uses scene N's **extracted last frame** (real rendered pixels) as a first
 frame on exact-frame routes, or a composition reference on reference-only
 audio routes. See `generation_service.py` and `_extract_last_frame()`.
 
-An explicit target end frame is a separate, connected feature for Wan 3.0
-on OpenRouter in frame mode with audio reference off. The user can pin
-another rendered scene's opening frame or upload an ending image. Targets
-are immutable snapshots validated by `services/end_frame.py`; changing the
-source variant later does not silently change the target. This does not
-restore automatic next-planned-still chaining, and the rendered join still
-needs visual review.
+A target end frame is an immutable snapshot. The user can pin another
+scene's opening frame or upload a target on routes that support it.
+See `services/end_frame.py`. Check the join visually after rendering.
 
 ### Per-clip motion-offset trim in assembly
 

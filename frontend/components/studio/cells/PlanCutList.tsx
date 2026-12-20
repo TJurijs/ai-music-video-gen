@@ -87,7 +87,7 @@ export default function PlanCutList(props: ListProps) {
           const busy = isSceneBusy(scene);
           const model = models?.video[scene.video_model];
           const route = videoCapabilities(model, scene.audio_sync_enabled, scene.video_reference_mode);
-          const generationMode = !model ? (models ? "Select a model" : "Loading…") : scene.chain_from_prev
+          const generationMode = !model ? (models ? "Retired model" : "Loading…") : scene.chain_from_prev
             ? `From ${scene.order - 1}` : !route.firstFrame ? "References" : route.frameAnchoring === "guided" ? "Opening guide" : "First frame";
           return <div key={scene.id} id={`plan-cut-${scene.id}`} className={`scroll-mt-36 ${expanded ? "bg-white/[0.03]" : ""}`}>
             <div className="flex items-center px-2 hover:bg-white/[0.025]">

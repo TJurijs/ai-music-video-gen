@@ -1,25 +1,6 @@
-"""fal.ai client — covers:
-  1) fal-ai/whisper (word-level lyric transcription, audio_analysis.py)
-  2) Seedance reference-to-video for the audio-sync route (per-scene opt-in
-     when scene.audio_sync_enabled and the video model has supports_audio_input).
-  3) Wan 2.7 and LTX 2.5 Fast/Pro audio-driven first-frame video.
+"""Shared fal queue, media transport, and song input adapters.
 
-The Seedance R2V endpoint accepts character reference images + an audio
-clip + a text prompt and renders video where the character "performs" the
-audio (lipsynced to the audio when faces are present). It does NOT take a
-first_frame — that's the trade-off vs OpenRouter's image-to-video route.
-Pricing: ~$0.30/s standard, ~$0.15/s fast at 720p, vs ~$0.05/s on OpenRouter.
-
-Post-process lipsync (LatentSync / MuseTalk / Wav2Lip / OmniHuman) and
-the OpenRouter image-to-video path live elsewhere — those are NOT in
-this file.
-
-All fal queue endpoints use the pattern:
-  POST   https://queue.fal.run/{model_id}                 -> { request_id }
-  GET    https://queue.fal.run/{model_id}/requests/{id}/status
-  GET    https://queue.fal.run/{model_id}/requests/{id}    -> final result with file URLs
-
-Storage upload uses two steps: initiate (signed URL) -> PUT bytes.
+Poll saved queue URLs directly, including those for retired endpoints.
 """
 
 import asyncio
@@ -313,133 +294,6 @@ def _find_first_url(obj, suffixes: tuple[str, ...]) -> Optional[str]:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Seedance reference-to-video (audio + character refs → video)
-# ---------------------------------------------------------------------------
-#
-# Endpoint shape (verified on fal.ai 2026-05):
-#   POST https://queue.fal.run/{model_id}
-#   {
-#     "prompt": "<text>",
-#     "image_urls": ["<character portrait>", ...],   # 1-9
-#     "audio_urls": ["<scene audio slice>"],         # up to 3
-#     "duration": "<int seconds as string>" | "auto",
-#     "resolution": "480p" | "720p" | "1080p" | "auto",
-#     "aspect_ratio": "16:9" | "9:16" | ... | "auto",
-#     "generate_audio": false,  # we supply our own audio; don't synthesize more
-#   }
-#
-# Path note: the model_id path uses `/fast/` (not `-fast`) for the cheap
-# variant. Live slugs:
-#   bytedance/seedance-2.0/reference-to-video
-#   bytedance/seedance-2.0/fast/reference-to-video
-# Collapsing to `seedance-2.0-fast/reference-to-video` 404s with
-# "Application 'seedance-2.0-fast' not found".
-#
-# Audio constraint: audio MUST be shorter than the requested video
-# duration. fal 422s with "Audio cannot be longer than the duration of
-# the video" otherwise. We trim ~150ms in _extract_audio_segment.
-#
-# This endpoint does NOT accept a first_frame — that's the trade-off vs
-# OpenRouter I2V. Identity anchoring comes from image_urls (~70% weight
-# per ByteDance R2V docs), much stronger than the ~30% soft hint refs
-# get in I2V mode.
-
-async def submit_seedance_audio_video(
-    fal_model_id: str,
-    prompt: str,
-    image_urls: list[str],
-    audio_urls: list[str],
-    duration: int,
-    resolution: str = "720p",
-    aspect_ratio: str = "16:9",
-) -> dict:
-    """Submit a Seedance R2V job. Returns the submission dict (pass to poll()).
-
-    `fal_model_id` is the FULL queue path
-    (e.g. "bytedance/seedance-2.0/reference-to-video") — comes from the
-    VIDEO_MODELS entry's `fal_r2v_model_id` field.
-
-    `image_urls` / `audio_urls` are plural by design: Seedance R2V takes
-    up to 9 reference images and up to 3 audio clips. We pass one audio
-    clip (the scene's window) and one or more character portraits.
-    """
-    payload = {
-        "prompt": prompt,
-        "image_urls": image_urls,
-        "audio_urls": audio_urls,
-        # duration goes as a numeric string per fal's docs (their default
-        # "auto" is also a string, so the field is string-typed).
-        "duration": str(duration),
-        "resolution": resolution.lower(),
-        "aspect_ratio": aspect_ratio,
-        # We provide audio explicitly — don't let the model add MORE audio
-        # on top. The song's audio is muxed verbatim at assembly time.
-        "generate_audio": False,
-    }
-    log_provider(
-        f"[fal seedance r2v] submit model={fal_model_id} duration={duration}s "
-        f"resolution={resolution} aspect={aspect_ratio} "
-        f"image_urls={len(image_urls)} audio_urls={len(audio_urls)} "
-        f"prompt[:120]={prompt[:120]!r}"
-    )
-    return await submit(fal_model_id, payload)
-
-
-async def submit_seedance_25_audio_video(
-    fal_model_id: str,
-    prompt: str,
-    image_url: str,
-    audio_url: str,
-    duration: int,
-    resolution: str = "720p",
-    aspect_ratio: str = "16:9",
-    end_image_url: str | None = None,
-) -> dict:
-    """Use Seedance 2.x multimodal references to guide the scene and vocals."""
-    if type(duration) is not int or not 4 <= duration <= 30:
-        raise ValueError("Seedance on fal requires an integer duration from 4 to 30 seconds.")
-    resolution = resolution.lower()
-    resolutions = (("720p", "1080p", "4k") if "seedance-2.6/" in fal_model_id
-                   else ("480p", "720p") if "/flash/" in fal_model_id
-                   else ("480p", "720p", "1080p", "4k"))
-    if resolution not in resolutions:
-        raise ValueError(f"{fal_model_id} requires one of {', '.join(resolutions)}.")
-    if aspect_ratio not in ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"):
-        raise ValueError("Seedance on fal does not support this aspect ratio.")
-    if not image_url or not audio_url:
-        raise ValueError("Seedance song reference requires an opening image and a song clip.")
-
-    image_urls = [image_url]
-    guidance = "@Image1 defines the opening frame, camera, positions and appearance. "
-    if end_image_url:
-        image_urls.append(end_image_url)
-        guidance += "@Image2 defines the closing frame and the state the shot should reach. "
-    guidance += "Use @Audio1 to time any singing described in the scene."
-    return await submit(fal_model_id, {
-        "prompt": f"{guidance}\n\n{prompt}",
-        "task": "reference",
-        "image_urls": image_urls,
-        "audio_urls": [audio_url],
-        "duration": str(duration),
-        "resolution": resolution,
-        "aspect_ratio": aspect_ratio,
-        # This model jointly generates audio and motion. The original song is
-        # used in assembly regardless of the generated audio track.
-        "generate_audio": True,
-    })
-
-
-async def submit_h3_lip_sync(fal_model_id: str, image_url: str, audio_url: str, resolution: str) -> dict:
-    """The song determines the duration. This endpoint accepts no motion prompt."""
-    if not image_url or not audio_url or resolution.upper() not in ("480P", "768P", "1080P", "2K"):
-        raise ValueError("H3 Max Lip Sync requires a still, audio and a supported resolution.")
-    return await submit(fal_model_id, {
-        "image_url": image_url, "audio_url": audio_url, "resolution": resolution.upper(),
-        "enable_transcription": False, "enable_safety_checker": True,
-    })
-
-
 async def submit_h3_max_video(
     fal_model_id: str,
     prompt: str,
@@ -472,35 +326,6 @@ async def submit_h3_max_video(
     return await submit(fal_model_id, payload)
 
 
-async def submit_wan_audio_video(
-    fal_model_id: str,
-    prompt: str,
-    image_url: str,
-    audio_url: str,
-    duration: int,
-    resolution: str = "720p",
-    end_image_url: str | None = None,
-) -> dict:
-    """Submit Wan 2.7 I2V with driving audio and optional last frame."""
-    payload = {
-        "prompt": prompt,
-        "image_url": image_url,
-        "audio_url": audio_url,
-        "duration": duration,
-        "resolution": resolution,
-        "enable_prompt_expansion": not end_image_url,
-        "enable_safety_checker": True,
-    }
-    if end_image_url:
-        payload["end_image_url"] = end_image_url
-    log_provider(
-        f"[fal wan i2v audio] submit model={fal_model_id} duration={duration}s "
-        f"resolution={resolution} image_url=yes audio_url=yes end_image_url={bool(end_image_url)} "
-        f"prompt[:120]={prompt[:120]!r}"
-    )
-    return await submit(fal_model_id, payload)
-
-
 async def submit_wan_reference_audio_video(
     fal_model_id: str,
     prompt: str,
@@ -510,7 +335,7 @@ async def submit_wan_reference_audio_video(
     resolution: str = "720p",
     aspect_ratio: str = "16:9",
 ) -> dict:
-    """Wan 3 / HappyWan. The rendered clip still uses the original song at assembly."""
+    """HappyWan takes visual references and one song excerpt."""
     from app.config import VIDEO_MODELS, video_durations
     from app.services.video_capabilities import WAN_REFERENCE_LIMIT
     model = next((cfg for cfg in VIDEO_MODELS.values()
@@ -538,8 +363,6 @@ async def submit_wan_reference_audio_video(
         "audio": True,
         "enable_safety_checker": True,
     }
-    if fal_model_id == "alibaba/wan-3.0/reference-to-video":
-        payload["enable_prompt_expansion"] = True
     return await submit(fal_model_id, payload)
 
 

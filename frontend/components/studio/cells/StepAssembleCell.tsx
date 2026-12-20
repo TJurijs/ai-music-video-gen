@@ -102,18 +102,16 @@ export default function StepAssembleCell({
           <summary className="cursor-pointer text-sm font-medium text-zinc-300">Project cost breakdown · {costs.job_count} jobs</summary>
           <div className="mt-4 space-y-3">
             <CostGroup title="By stage" entries={[
-              ["Music generation", costs.by_type.music],
+              ["Legacy music", costs.by_type.music],
               ["Audio transcription", costs.by_type.transcription],
               ["Scene planning (LLM)", (costs.by_type.llm_plan || 0) + (costs.by_type.llm_expand || 0)],
               ["Reference images", costs.by_type.image],
               ["Video generation", costs.by_type.video],
             ]} />
-            <CostGroup title="By provider" entries={[
-              ["OpenRouter", costs.by_provider.openrouter],
-              ["fal.ai", costs.by_provider.fal],
-              ["HeyGen", costs.by_provider.heygen],
-              ["Suno", costs.by_provider.suno],
-            ]} />
+            <CostGroup title="By provider" entries={Object.entries(costs.by_provider).map(([provider, cost]) => [
+              provider === "openrouter" ? "OpenRouter" : provider === "fal" ? "fal.ai" : provider,
+              cost,
+            ])} />
             <div className="pt-2 mt-2 border-t border-white/5 flex justify-between text-sm font-medium">
               <span className="text-zinc-300">Total ({costs.job_count} jobs)</span>
               <span className="text-green-400 font-mono">{fmtCost(costs.total_usd)}</span>

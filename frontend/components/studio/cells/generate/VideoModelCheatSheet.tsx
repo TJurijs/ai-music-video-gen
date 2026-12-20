@@ -5,7 +5,7 @@ import { ChevronDown, Search } from "lucide-react";
 import type { LibraryProps } from "../../ModelsButton";
 import type { ModelsConfig, VideoModel } from "@/lib/types";
 import { billableVideoSeconds, videoCapabilityRoutes, videoProviderLabel, videoRate } from "@/lib/videoModels";
-import { matchesCapabilityFilters, comparisonResolution, describeRoute, modeLabel, lengthLabel, allowsLooseImages, songRole } from "@/lib/modelComparison";
+import { matchesCapabilityFilters, comparisonResolution, describeRoute, modeLabel, lengthLabel, allowsLooseImages, songRole, suggestedRoute, routeRole } from "@/lib/modelComparison";
 
 const resolutionHeight = (r: string) => r.toLowerCase() === "4k" ? 2160 : r.toLowerCase() === "2k" ? 1440 : parseInt(r);
 const field = "studio-input !h-8";
@@ -15,7 +15,7 @@ function OtherModels({models,modelsKind,onPickImage,onPickLLM,close}:Props) {
   const [refs, setRefs] = useState("");
   const image = modelsKind === "image";
   const list = Object.entries(image ? models.image : models.llm).filter(([key, value]) =>
-    value.available !== false && (key + " " + value.name + " " + (value.note || "") + " " + (models.image[key]?.role || "")).toLowerCase().includes(search.trim().toLowerCase())
+    value.available !== false && (key + " " + value.name + " " + (value.note || "") + " " + (value.role || "")).toLowerCase().includes(search.trim().toLowerCase())
     && (!image || !Number(refs) || (models.image[key]?.max_reference_images ?? 0) >= Number(refs)));
   const pick = image ? onPickImage : onPickLLM;
   return <div className="space-y-4">
@@ -30,8 +30,8 @@ function OtherModels({models,modelsKind,onPickImage,onPickLLM,close}:Props) {
           <div className="w-full sm:w-56"><div className="font-semibold">{m.name}</div>
             <div className="mt-1 text-xs text-zinc-400">OpenRouter · {image ? [info?.resolution,info?.quality].filter(Boolean).join(" ") || "Image" : "Planning"}</div>
           </div>
-          <div className="min-w-[10rem] flex-1 text-zinc-300">{m.available === false ? m.unavailable_reason || "Unavailable" : info?.role || m.note || (image ? "Stills and portraits" : "Scene plans and prompts")}
-            {info?.role && m.note && <details className="mt-1 text-xs text-zinc-400"><summary className="cursor-pointer">Details</summary>{m.note}</details>}
+          <div className="min-w-[10rem] flex-1 text-zinc-300">{m.role || m.note || (image ? "Stills and portraits" : "Scene plans and prompts")}
+            {m.role && m.note && <details className="mt-1 text-xs text-zinc-400"><summary className="cursor-pointer">Details</summary>{m.note}</details>}
           </div>
           {info && <><div className="w-32 text-xs text-zinc-300">{!info.supports_reference_images ? "Text only" : info.max_reference_images ? "Up to " + info.max_reference_images + " images" : "Refs · limit unknown"}</div>
             <div className="w-32 font-mono text-xs text-emerald-300">~${info.price_per_image} / still{info.price_per_reference ? <div>+${info.price_per_reference} / ref</div> : null}
@@ -75,16 +75,17 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
   const [drive, setDrive] = useState(false);
   const [policy, setPolicy] = useState("all");
   const [usage, setUsage] = useState("all");
-  const [sort, setSort] = useState("used");
+  const [sort, setSort] = useState("role");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showFilters,setShowFilters] = useState(false);
   const [chosenModes, setChosenModes] = useState<Record<string, string>>({});
-  const all = Object.entries(models.video);
+  const all = Object.entries(models.video).filter(([, m]) => m.available !== false);
+  const hasGuides = all.some(([, m]) => videoCapabilityRoutes(m).some(r => r.frameAnchoring === "guided"));
   const resolutions = Array.from(new Set(all.flatMap(([, m]) => videoCapabilityRoutes(m).flatMap(r => r.resolutions.map(r => r.toLowerCase()==="4k" ? "4K" : r))))).sort((a, b) => resolutionHeight(a) - resolutionHeight(b));
   const aspects = Array.from(new Set(all.flatMap(([, m]) => videoCapabilityRoutes(m).flatMap(r => r.aspects))));
   const filters = { provider, quality, aspect, first, last, characters, audio, images, exact, entering, drive, duration: duration ? Number(duration) : undefined };
   const rows = all.flatMap(([key, model]) => {
-    if (!`${model.name} ${key} ${model.tagline || ""}`.toLowerCase().includes(search.toLowerCase())) return [];
+    if (![model.name, key, model.role, model.category, model.tagline].join(" ").toLowerCase().includes(search.trim().toLowerCase())) return [];
     const h = model.history;
     if (usage === "used" && !h?.provider_attempts || usage === "new" && h?.provider_attempts || usage === "project" && !h?.projects.some(p => p.id === project?.id)) return [];
     if (policy === "refusals" && !h?.policy_rejections || policy === "none" && h?.guardrail_status !== "none_observed" || policy === "unknown" && h?.provider_attempts) return [];
@@ -95,12 +96,17 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
       return price === "" || rate != null && Number((rate * 60).toFixed(6)) <= Number(price);
     });
     if (!routes.length) return [];
-    const route = routes.find(r => r.mode === chosenModes[key]) || routes[0];
+    const route = suggestedRoute(model, routes, chosenModes[key]);
     const resolution = comparisonResolution(route, quality);
     const rate = videoRate(model, resolution, route.audioReference, route.mode === "character", filters.duration);
     return [{ key, model, routes, route, resolution, rate }];
-  }).sort((a, b) => sort === "name" ? a.model.name.localeCompare(b.model.name) : sort === "price" ? (a.rate ?? Infinity) - (b.rate ?? Infinity) : (b.model.history?.provider_attempts || 0) - (a.model.history?.provider_attempts || 0));
-  const reset = () => { setSearch(""); setProvider("all"); setQuality("all"); setAspect("all"); setPrice(""); setDuration(""); setFirst(false); setLast(false); setCharacters(false); setAudio(false); setExact(false); setImages(false); setEntering(false); setDrive(false); setPolicy("all"); setUsage("all"); setSort("used"); setChosenModes({}); };
+  }).sort((a, b) => {
+    if (sort === "name") return a.model.name.localeCompare(b.model.name);
+    if (sort === "price") return (a.rate ?? Infinity) - (b.rate ?? Infinity);
+    if (sort === "used") return (b.model.history?.provider_attempts || 0) - (a.model.history?.provider_attempts || 0);
+    return 0; // Keep the curated order sent by the server.
+  });
+  const reset = () => { setSearch(""); setProvider("all"); setQuality("all"); setAspect("all"); setPrice(""); setDuration(""); setFirst(false); setLast(false); setCharacters(false); setAudio(false); setExact(false); setImages(false); setEntering(false); setDrive(false); setPolicy("all"); setUsage("all"); setSort("role"); setChosenModes({}); };
   return <div className="space-y-2">
     <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 text-xs leading-relaxed text-zinc-300">
       <b className="text-zinc-100">Song</b> sends the scene’s audio. A driving track guides timing more closely. {all.some(([,m]) => videoCapabilityRoutes(m).some(r => r.voiceReference)) ? "" : "No connected mode accepts a separate voice sample."} Export uses your original song.
@@ -109,7 +115,7 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
     <div className={`space-y-2 ${showFilters ? "" : "hidden md:block"}`}>
     <div className="grid grid-cols-2 gap-2 md:grid-cols-6">
       <label className="col-span-2 text-[11px] text-zinc-400 md:col-span-2">Find a model<span className="relative mt-1 block"><Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-zinc-500" /><input autoFocus aria-label="Find a model" value={search} onChange={e => setSearch(e.target.value)} placeholder="Name or purpose…" className={`${field} !pl-8`} /></span></label>
-      <label className="text-[11px] text-zinc-400">Provider<select aria-label="Model provider filter" value={provider} onChange={e => setProvider(e.target.value)} className={`${field} mt-1`}><option value="all">All providers</option><option value="openrouter">OpenRouter</option><option value="fal">fal</option><option value="heygen">HeyGen</option></select></label>
+      <label className="text-[11px] text-zinc-400">Provider<select aria-label="Model provider filter" value={provider} onChange={e => setProvider(e.target.value)} className={`${field} mt-1`}><option value="all">All providers</option><option value="openrouter">OpenRouter</option><option value="fal">fal</option></select></label>
       <label className="text-[11px] text-zinc-400">Resolution<select aria-label="Model quality filter" value={quality} onChange={e => setQuality(e.target.value)} className={`${field} mt-1`}><option value="all">Any resolution</option>{resolutions.map(r => <option key={r}>{r}</option>)}</select></label>
       <label className="text-[11px] text-zinc-400">Max $ / minute<input aria-label="Maximum price per minute" type="number" min={0} step={0.5} placeholder="No limit" value={price} onChange={e => setPrice(e.target.value)} className={`${field} mt-1`} /></label>
       <label className="text-[11px] text-zinc-400">Scene length · seconds<input aria-label="Required scene length" type="number" min={1} step={1} placeholder="Any length" value={duration} onChange={e => setDuration(e.target.value)} className={`${field} mt-1`} /></label>
@@ -118,7 +124,7 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
       <span className="font-medium text-zinc-200">Must support</span>
       {[
         {label:"First frame", value:first, set:setFirst}, {label:"Last frame", value:last, set:setLast},
-        {label:"Frame anchors only", value:exact, set:setExact}, {label:"Character refs", value:characters,set:setCharacters},
+        ...(hasGuides ? [{label:"Frame anchors only", value:exact, set:setExact}] : []), {label:"Character refs", value:characters,set:setCharacters},
         {label:"Single image / location", value:images,set:setImages}, {label:"Characters enter later",value:entering,set:setEntering},
         {label:"Song input",value:audio,set:setAudio}, {label:"Audio driven",value:drive,set:setDrive}
       ].map(item=><label key={item.label} className="flex cursor-pointer items-center gap-1.5 text-zinc-300"><input type="checkbox" checked={item.value} onChange={e=>item.set(e.target.checked)}/>{item.label}</label>)}
@@ -127,7 +133,7 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
       <select aria-label="Aspect ratio filter" value={aspect} onChange={e => setAspect(e.target.value)} className={`${field} !w-auto`}><option value="all">All formats</option>{aspects.map(a => <option key={a}>{a}</option>)}</select>
       <select aria-label="Generation history filter" value={usage} onChange={e => setUsage(e.target.value)} className={`${field} !w-auto`}><option value="all">All usage</option><option value="used">Used before</option><option value="new">No provider history</option>{project && <option value="project">Used in this project</option>}</select>
       <select aria-label="Guardrail history filter" value={policy} onChange={e => setPolicy(e.target.value)} className={`${field} !w-auto`}><option value="all">All guardrail histories</option><option value="refusals">Policy refusals recorded</option><option value="none">No recorded refusals</option><option value="unknown">No history</option></select>
-      <select aria-label="Model sort order" value={sort} onChange={e => setSort(e.target.value)} className={`${field} !w-auto`}><option value="used">Most used</option><option value="price">Price: low to high</option><option value="name">Name</option></select>
+      <select aria-label="Model sort order" value={sort} onChange={e => setSort(e.target.value)} className={`${field} !w-auto`}><option value="role">By purpose</option><option value="used">Most used</option><option value="price">Lowest price</option><option value="name">Name</option></select>
       <span className="ml-auto text-xs text-zinc-500" aria-live="polite">{rows.length} of {all.length} models</span><button type="button" onClick={reset} className="text-xs text-accent hover:underline">Reset filters</button>
     </div>
     </div>
@@ -136,7 +142,9 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
         <thead className="bg-black/20 text-[10px] uppercase tracking-wide text-zinc-500"><tr>{["Model", "Provider & mode", "First", "Last", "Characters", "Loose images", "Song", "Length", "Quality", "USD / min", ...(onPickVideo ? ["Select"] : [])].map(label => <th key={label} scope="col" className="whitespace-nowrap px-2.5 py-3 font-medium">{label}</th>)}</tr></thead>
         <tbody>{rows.map(({ key, model: m, routes, route, resolution, rate }) => <Fragment key={key}>
           <tr className="border-t border-white/[0.06] hover:bg-white/[0.03]">
-            <th scope="row" className="whitespace-nowrap px-2.5 py-3 font-medium text-zinc-100"><button type="button" aria-expanded={expanded === key} title={m.tagline} aria-label={`Details for ${m.name}`} onClick={() => setExpanded(expanded === key ? null : key)} className="flex items-center gap-2 text-left"><ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 ${expanded === key ? "rotate-180" : ""}`} />{m.name.replace(" · fal", "")}</button></th>
+            <th scope="row" className="whitespace-nowrap px-2.5 py-2 font-medium text-zinc-100"><button type="button" aria-expanded={expanded === key} title={m.tagline} aria-label={`Details for ${m.name}`} onClick={() => setExpanded(expanded === key ? null : key)} className="flex items-center gap-2 text-left"><ChevronDown className={`h-3 w-3 shrink-0 text-zinc-500 ${expanded === key ? "rotate-180" : ""}`} />
+              <span>{m.name.replace(" · fal", "")}<span className="block text-[11px] font-normal text-zinc-400">{routeRole(m, route)}</span></span>
+            </button></th>
             <td className="whitespace-nowrap px-2.5 py-2 text-zinc-300">
               {routes.length > 1 ? <select aria-label={`Mode for ${m.name}`} value={route.mode} onChange={e=>setChosenModes({...chosenModes,[key]:e.target.value})} className="max-w-full rounded border border-white/15 bg-surface-2 px-1.5 py-1.5 text-xs text-accent">
                 {routes.map(r=><option key={r.mode} value={r.mode}>{videoProviderLabel(r.provider)} · {modeLabel(r)}</option>)}
@@ -157,6 +165,6 @@ function VideoModels({ models, project, onPickVideo, close, sceneLength, default
       </table>
       {!rows.length && <p role="status" className="p-8 text-center text-sm text-zinc-400">No mode matches all inputs. <button type="button" className="text-accent underline" onClick={reset}>Clear filters</button></p>}
     </div>
-    <p className="text-[11px] leading-relaxed text-zinc-500">Guide means a composition suggestion. A check indicates a dedicated frame input. Portraits and loose images share reference slots. USD/min uses the chosen length’s rate, or the 60s rate when length is blank, before input fees or session minimums. Expand a model for limits, price details and refusal history.</p>
+    <p className="text-[11px] leading-relaxed text-zinc-500">{hasGuides && "Guide means a composition suggestion. "}A check indicates a dedicated input. Portraits and loose images share reference slots. USD/min uses the chosen length’s rate, or the 60s rate when length is blank, before input fees or session minimums. Expand a model for limits, price details and refusal history.</p>
   </div>;
 }

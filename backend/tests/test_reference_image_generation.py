@@ -29,7 +29,7 @@ def setup(test_engine, tmp_path, monkeypatch):
 
 def request(**changes):
     return router.ReferenceGenerationRequest(request_id=uuid4(), prompt="Same person in profile", label="Visitor",
-        image_model="gemini-3.1-flash-image", **changes)
+        image_model="nano-banana-3", **changes)
 
 
 @pytest.mark.asyncio
@@ -48,7 +48,7 @@ async def test_pins_guides_submits_once_and_only_attaches_on_explicit_save(setup
     repeated = await router.generate_reference_image(target.id, data, BackgroundTasks(), db)
     assert repeated["id"] == queued["id"]
     await asyncio.gather(router.run_reference_image(queued["id"]), router.run_reference_image(queued["id"]))
-    assert len(calls) == 1 and calls[0][1]["allow_text_retry"] is False
+    assert len(calls) == 1 and calls[0][1]["model"] == "nano-banana-3"
     assert "Image 1: Scene" in calls[0][0]
     db.expire_all()
     assert db.get(Scene, target.id).model_dump() == before
@@ -167,7 +167,7 @@ async def test_image_client_does_not_retry_text_for_reference_generation(monkeyp
     client = httpx.AsyncClient
     monkeypatch.setattr(openrouter.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond)))
     with pytest.raises(openrouter.ImageGenerationError) as error:
-        await openrouter.generate_image("One reference view", model="gemini-3.1-flash-image", allow_text_retry=False)
+        await openrouter.generate_image("One reference view", model="nano-banana-3")
     assert len(calls) == 1 and error.value.cost_usd == .03 and error.value.generation_id == "gen-text"
 
 
@@ -177,7 +177,7 @@ async def test_malformed_billed_response_preserves_reported_zero_cost(monkeypatc
     monkeypatch.setattr(openrouter.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, json={"id": "gen-empty", "usage": {"cost": 0}, "choices": []}))))
     with pytest.raises(openrouter.ImageGenerationError) as error:
-        await openrouter.generate_image("One view", model="gemini-3.1-flash-image", allow_text_retry=False)
+        await openrouter.generate_image("One view", model="nano-banana-3")
     assert error.value.cost_usd == 0 and error.value.generation_id == "gen-empty"
 
 

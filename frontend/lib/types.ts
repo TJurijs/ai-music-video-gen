@@ -34,7 +34,7 @@ export interface Song {
   project_id: number;
   title: string;
   artist?: string;
-  source: "suno" | "upload";
+  source: string;
   file_path?: string;
   file_url?: string;
   duration?: number;
@@ -45,7 +45,7 @@ export interface Song {
   beats_json?: string;
   sections_json?: string;
   theme_analysis?: string;
-  status: "pending" | "generating" | "analyzing" | "ready" | "error";
+  status: "pending" | "analyzing" | "ready" | "error";
   error_message?: string | null;
   created_at: string;
 }
@@ -300,7 +300,7 @@ export interface SceneGenerationPreflight {
   ready: boolean;
   errors: string[];
   warnings: string[];
-  provider?: "openrouter" | "fal" | "heygen" | null;
+  provider?: "openrouter" | "fal" | null;
   route?: string | null;
   will_generate_image: boolean;
   estimated_image_cost: number;
@@ -336,7 +336,7 @@ export interface VideoCapabilities {
   charactersMayEnter?: boolean;
   minImagesPerCharacter?: number;
   maxImagesPerCharacter?: number;
-  provider: "openrouter" | "fal" | "heygen";
+  provider: "openrouter" | "fal";
   mode: "frame" | "character" | "audio";
   firstFrame: boolean;
   lastFrame: boolean;
@@ -358,11 +358,16 @@ export interface VideoCapabilities {
 }
 
 export interface VideoModel {
+  category?: "general" | "performance" | "references";
+  role?: string;
   accepts_video_prompt?: boolean;
   long_clip_after?: number;
   long_clip_multiplier?: number;
   input_image_price?: number;
+  // Saved Element bindings can still use the older multi-view notation.
   fal_kling_mode?: "v3" | "o3";
+  supports_audio_end_frame?: boolean;
+  max_reference_images?: number;
   routes?: VideoCapabilities[];
   history?: {
     attempts: number; submitted: number; provider_attempts: number; completed: number;
@@ -376,14 +381,13 @@ export interface VideoModel {
   unavailable_reason?: string;
   name: string;
   model_id: string;
-  // Seedance and Wan 3 accept song plus image/character references via R2V.
+  // A song paired with image references uses a different route from anchored frames.
   fal_r2v_model_id?: string;
   // fal routes with a scene frame and song input.
   fal_audio_model_id?: string;
-  provider?: "openrouter" | "fal" | "heygen";
+  provider?: "openrouter" | "fal";
   requires_audio_input?: boolean;
-  audio_input_mode?: "seedance_r2v" | "wan_r2v" | "wan_i2v" | "ltx_a2v" | "heygen_r2v"
-    | "h3_max" | "h3_director" | "h3_turbo" | "h3_lip_sync" | "seedance_25_frames" | "seedance_25_flash_frames" | "seedance_26_frames";
+  audio_input_mode?: "wan_r2v" | "ltx_a2v" | "h3_director" | "h3_turbo";
   audio_durations?: number[];
   audio_aspects?: string[];
   audio_resolutions?: string[];
@@ -414,8 +418,7 @@ export interface VideoModel {
   // Pricing matrix kept as { with_audio, without_audio } for backward compat
   // with existing OpenRouter pricing_skus snapshots. We always pay the
   // without_audio rate on the OpenRouter route (audio is muxed at
-  // assembly). The fal R2V route has its own pricing — see
-  // backend/app/services/pricing.py video_cost_fal_seedance_r2v.
+  // assembly). The fal song route has its own audio_pricing.
   pricing: Record<string, { with_audio: number; without_audio: number }>;
   max_duration: number;
   note?: string;
@@ -447,6 +450,7 @@ export interface ImageModel {
 }
 
 export interface LLMModel {
+  role?: string;
   input_per_million?: number;
   output_per_million?: number;
   available?: boolean;

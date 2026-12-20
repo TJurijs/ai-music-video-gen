@@ -32,7 +32,6 @@ def storage(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
     monkeypatch.setattr(settings, "fal_api_key", "offline")
     monkeypatch.setattr(settings, "openrouter_api_key", "offline")
-    monkeypatch.setattr(settings, "heygen_api_key", "offline")
 
 
 @pytest.mark.asyncio
@@ -41,7 +40,7 @@ async def test_image_payload_roles_scope_replaced_portrait_and_provenance(test_e
     monkeypatch.setattr(gen.openrouter, "generate_image", generated)
     monkeypatch.setattr(gen, "validate_media", lambda *args: {})
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         alley = attach(db, scene, tmp_path)
         person = attach(db, scene, tmp_path, label="  aLeX  ", role="character")
         video_only = attach(db, scene, tmp_path, label="Video only", usage="video")
@@ -61,7 +60,7 @@ async def test_image_payload_roles_scope_replaced_portrait_and_provenance(test_e
         assert json.loads(job.request_json)["visual_references"] == metadata["visual_references"]
 
 
-@pytest.mark.parametrize("model", ["wan-3.0", "wan-2.7", "ltx-2.5-fast", "heygen-video-1", "kling-v3-standard-fal"])
+@pytest.mark.parametrize("model", ["happywan", "h3-max-turbo", "ltx-2.5-fast", "kling-v4-fal"])
 @pytest.mark.asyncio
 async def test_unsupported_video_attachment_blocks_before_image_or_upload(test_engine, tmp_path, monkeypatch, model):
     still, submit, upload = AsyncMock(), AsyncMock(), AsyncMock()
@@ -80,7 +79,7 @@ async def test_unsupported_video_attachment_blocks_before_image_or_upload(test_e
         assert not db.exec(select(GenerationJob)).all()
 
 
-@pytest.mark.parametrize("model,tag", [("wan-3.0", "@Image1"), ("wan-3.0", "@Element1"), ("kling-v3-standard-fal", "@Image1")])
+@pytest.mark.parametrize("model,tag", [("happywan", "@Image1"), ("happywan", "@Element1"), ("kling-v4-fal", "@Image1")])
 @pytest.mark.asyncio
 async def test_foreign_prompt_notation_blocks_all_paid_work_even_without_attachments(test_engine, tmp_path, monkeypatch, model, tag):
     still, submit, upload = AsyncMock(), AsyncMock(), AsyncMock()
@@ -106,7 +105,7 @@ async def test_location_only_openrouter_reference_payload_and_resume_snapshot(te
     monkeypatch.setattr(gen.openrouter, "poll_video_job", AsyncMock(side_effect=gen.openrouter.RemoteJobPendingError("paused")))
     monkeypatch.setattr(gen, "_prepare_generated_video", AsyncMock())
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         scene.video_reference_mode = "character"
         scene.video_prompt = "An empty alley in winter."
         db.add(scene); db.commit()
@@ -133,7 +132,7 @@ async def test_location_only_openrouter_reference_payload_and_resume_snapshot(te
 
 def test_kling_groups_captured_views_with_legacy_elements_and_rejects_conflicts(test_engine, tmp_path):
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "kling-o3-standard-fal")
+        scene = make_scene(db, tmp_path, "kling-o3-pro-fal")
         binding = cast_views(db, scene, tmp_path)
         scene.kling_elements_json = json.dumps([binding])
         db.add(scene); db.commit()
@@ -159,7 +158,7 @@ async def test_kling_captured_character_views_reach_elements_payload(test_engine
     monkeypatch.setattr(gen.fal_client, "submit", submit)
     monkeypatch.setattr(gen.fal_client, "poll", AsyncMock(side_effect=gen.fal_client.RemoteJobPendingError("paused")))
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "kling-o3-standard-fal")
+        scene = make_scene(db, tmp_path, "kling-o3-pro-fal")
         front = attach(db, scene, tmp_path, label="Bea", role="character", usage="video")
         side = attach(db, scene, tmp_path, label="Bea", role="character", usage="video", view="additional")
         scene.video_prompt = "Bea enters the empty alley."
@@ -184,7 +183,7 @@ async def test_o3_single_portrait_payload_and_resume_preserve_empty_start(test_e
     monkeypatch.setattr(gen.fal_client, "submit", submit)
     monkeypatch.setattr(gen.fal_client, "poll", AsyncMock(side_effect=gen.fal_client.RemoteJobPendingError("paused")))
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "kling-o3-standard-fal")
+        scene = make_scene(db, tmp_path, "kling-o3-pro-fal")
         portrait = attach(db, scene, tmp_path, label="Visitor", role="character", usage="video")
         scene.description = "Empty alley, a car arrives and its passenger is abandoned."
         scene.image_prompt = "An empty alley without people or vehicles."
@@ -222,7 +221,7 @@ async def test_o3_single_portrait_payload_and_resume_preserve_empty_start(test_e
 def test_o3_combined_reference_limit_and_small_crop_block_before_submission(test_engine, tmp_path, monkeypatch):
     monkeypatch.setattr(gen, "validate_media", lambda *args: {"streams": [{"codec_type": "video", "width": 200, "height": 300}]})
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "kling-o3-standard-fal")
+        scene = make_scene(db, tmp_path, "kling-o3-pro-fal")
         attach(db, scene, tmp_path, role="character", label="Visitor", usage="video")
         report = gen.scene_generation_preflight(scene, db, phase="video")
         assert not report["ready"] and any("300px" in error for error in report["errors"])
@@ -233,27 +232,21 @@ def test_o3_combined_reference_limit_and_small_crop_block_before_submission(test
         assert not db.exec(select(GenerationJob)).all()
 
 
-@pytest.mark.parametrize("model,limit", [("seedance-2.0-fast", 9), ("wan-3.0", 10), ("heygen-video-1", 9)])
-def test_audio_reference_count_includes_still_portrait_and_attachments(test_engine, tmp_path, model, limit):
+def test_audio_reference_count_includes_still_portrait_and_attachments(test_engine, tmp_path):
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, model)
+        scene = make_scene(db, tmp_path, "happywan")
+        limit = VIDEO_MODELS[scene.video_model]["max_reference_images"]
         scene.audio_sync_enabled = True
-        if model == "heygen-video-1":
-            scene.resolution = "768p"
         db.add(scene); db.commit()
         for index in range(limit - 1):
             attach(db, scene, tmp_path, usage="video", label=f"Location {index}")
-        validate = (lambda: gen._heygen_inputs(scene, db)) if model == "heygen-video-1" else (
-            (lambda: gen._wan_reference_paths(scene, db)) if model == "wan-3.0"
-            else (lambda: gen._validate_seedance_reference_inputs(scene, db, VIDEO_MODELS[model]))
-        )
         with pytest.raises(RuntimeError, match="at most"):
-            validate()
+            gen._wan_reference_paths(scene, db)
 
 
 def test_missing_reference_and_image_only_scope_in_preflight(test_engine, tmp_path):
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         ref = attach(db, scene, tmp_path, usage="image")
         assert gen.scene_generation_preflight(scene, db, phase="video")["ready"]
         Path(ref.file_path).unlink()
@@ -261,24 +254,17 @@ def test_missing_reference_and_image_only_scope_in_preflight(test_engine, tmp_pa
         assert not report["ready"] and any("is missing" in error for error in report["errors"])
 
 
-@pytest.mark.parametrize("model,runner", [
-    ("seedance-2.0-fast", "_generate_video_fal_seedance_audio"),
-    ("wan-3.0", "_generate_video_fal_reference_audio"),
-    ("heygen-video-1", "_generate_video_heygen"),
-])
 @pytest.mark.asyncio
-async def test_song_with_portraits_only_skips_billable_still(test_engine, tmp_path, monkeypatch, model, runner):
+async def test_song_with_portraits_only_skips_billable_still(test_engine, tmp_path, monkeypatch):
     monkeypatch.setattr(gen, "_validate_wan_reference_image", lambda *args: None)
     monkeypatch.setattr(settings, "openrouter_api_key", "")
     video, still = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(gen, runner, video)
+    monkeypatch.setattr(gen, "_generate_video_fal_reference_audio", video)
     monkeypatch.setattr(gen, "_generate_image", still)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, model)
+        scene = make_scene(db, tmp_path, "happywan")
         scene.audio_sync_enabled = True
         scene.reference_image_path = None
-        if model == "heygen-video-1":
-            scene.resolution = "768p"
         db.add(scene)
         db.commit()
         report = gen.scene_generation_preflight(scene, db, phase="video")
@@ -289,21 +275,20 @@ async def test_song_with_portraits_only_skips_billable_still(test_engine, tmp_pa
         video.assert_awaited_once()
 
 
-@pytest.mark.parametrize("model,images_key", [("seedance-2.0-fast", "image_urls"), ("wan-3.0", "reference_image_urls")])
 @pytest.mark.asyncio
 async def test_audio_reference_payload_includes_location_and_character_capture(
-    test_engine, tmp_path, monkeypatch, fal_transport, model, images_key,
+    test_engine, tmp_path, monkeypatch, fal_transport,
 ):
     monkeypatch.setattr(gen, "_validate_wan_reference_image", lambda *args: None)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, model)
+        scene = make_scene(db, tmp_path, "happywan")
         scene.audio_sync_enabled = True
         db.add(scene); db.commit()
         alley = attach(db, scene, tmp_path, usage="video")
         captured = attach(db, scene, tmp_path, usage="video", label="Alex", role="character")
         await gen._run_pipeline(scene, db, test_engine, phase="video")
         _, payload = fal_transport["payloads"][0]
-        assert payload[images_key] == [
+        assert payload["reference_image_urls"] == [
             "https://media.invalid/still.jpg",
             "https://media.invalid/" + Path(alley.file_path).name,
             "https://media.invalid/" + Path(captured.file_path).name,
@@ -315,24 +300,11 @@ async def test_audio_reference_payload_includes_location_and_character_capture(
         assert [ref["id"] for ref in metadata["visual_references"]] == [alley.id, captured.id]
 
 
-def test_heygen_reference_labels_follow_payload_order_and_replace_old_identity(test_engine, tmp_path):
-    with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "heygen-video-1")
-        scene.video_reference_mode = "character"
-        alley = attach(db, scene, tmp_path, usage="video")
-        captured = attach(db, scene, tmp_path, usage="video", label="Alex", role="character")
-        mode, paths, prompt = gen._heygen_inputs(scene, db)
-        assert mode == "reference_to_video" and paths == [alley.file_path, captured.file_path]
-        assert "<Picture 1>: LOCATION" in prompt
-        assert "<Picture 2>: CHARACTER reference 'Alex'" in prompt
-        assert "still.jpg" not in paths and "portrait.jpg" not in paths
-
-
 def test_wan_audio_preflight_rejects_small_captured_crop(test_engine, tmp_path):
     # Use real media decoding: this crop is valid PNG but below Wan's 240px
     # minimum. The image's source and storage validity alone are insufficient.
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         scene.audio_sync_enabled = True
         db.add(scene); db.commit()
         crop_path = tmp_path / "small-captured-crop.png"

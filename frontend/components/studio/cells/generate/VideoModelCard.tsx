@@ -36,7 +36,7 @@ export default function VideoModelCard({
   const durationSupported = durations.includes(duration);
   const conflict = !durationSupported;
   const estCost = rate != null && durationSupported ? `$${(rate * duration).toFixed(3)}` : null;
-  const songSyncAvailable = !!model.supports_audio_input && !!(model.provider === "heygen" || model.fal_audio_model_id || model.fal_r2v_model_id);
+  const songSyncAvailable = !!model.supports_audio_input && !!(model.fal_audio_model_id || model.fal_r2v_model_id);
 
   return (
     <button

@@ -17,8 +17,8 @@ export function isSceneBusy(scene: Scene): boolean {
 
 export function hasResumableVideoJob(jobs: GenerationJob[]): boolean {
   return jobs.some((job) => job.job_type === "video"
-    && (!!job.external_id || (["heygen", "fal"].includes(job.provider) && !!job.request_json))
-    && job.status === "running" && ["fal", "openrouter", "heygen"].includes(job.provider));
+    && (!!job.external_id || (job.provider === "fal" && !!job.request_json))
+    && job.status === "running" && ["fal", "openrouter"].includes(job.provider));
 }
 
 function hasVideoReferences(scene: Scene, project: Project) {
@@ -31,7 +31,7 @@ function hasVideoReferences(scene: Scene, project: Project) {
 export function videoReadinessReason(scene: Scene, project: Project, models?: ModelsConfig): string | null {
   if (!models) return "Loading available models…";
   const model = models.video[scene.video_model];
-  if (!model) return "Choose an available model in this scene’s video settings.";
+  if (!model) return "This video model has retired. Choose another in Settings & inputs for new renders.";
   if (model.available === false) return model.unavailable_reason || "This video model is unavailable. Choose another model.";
   const route = videoCapabilities(model, !!scene.audio_sync_enabled, scene.video_reference_mode);
   if ((scene.target_end_frame_path || scene.target_end_frame_url) && !route.lastFrame)
@@ -77,12 +77,10 @@ export function generationView(project: Project, models: ModelsConfig | undefine
   }
   const running = scenes.filter(isSceneBusy);
   const idle = scenes.filter((scene) => !isSceneBusy(scene));
-  const attention = idle.filter((scene) => !!scene.video_timing_stale || !!scene.error_message || ["error", "cancelled"].includes(scene.status)
-    || hasResumableVideoJob(jobsByScene.get(scene.id) || []));
   const complete = idle.filter((scene) => scene.status === "done" && !scene.video_timing_stale);
   // Preserve successful videos and never enqueue a second task for a claimed scene.
   const unfinished = idle.filter((scene) => scene.video_timing_stale || (!scene.video_url && scene.status !== "done"));
-  const stills = unfinished.filter((scene) => {
+  const missingStills = unfinished.filter((scene) => {
     const model = models?.video[scene.video_model];
     const audioSync = usesSongAudio(model, scene.audio_sync_enabled);
     const characterOnly = !audioSync && model?.supports_reference_images && scene.video_reference_mode === "character";
@@ -90,6 +88,21 @@ export function generationView(project: Project, models: ModelsConfig | undefine
     return !scene.reference_image_url && !scene.chain_from_prev && !characterOnly
       && !hasResumableVideoJob(jobsByScene.get(scene.id) || []);
   });
+  const retired = new Set<number>();
+  const stills = missingStills.filter(scene => {
+    const image = models?.image[scene.image_model];
+    if (!models || image && image.available !== false) return true;
+    retired.add(scene.id);
+    return false;
+  });
+  if (models) {
+    for (const scene of unfinished) {
+      const video = models.video[scene.video_model];
+      if (!video || video.available === false) retired.add(scene.id);
+    }
+  }
+  const attention = idle.filter((scene) => retired.has(scene.id) || !!scene.video_timing_stale || !!scene.error_message
+    || ["error", "cancelled"].includes(scene.status) || hasResumableVideoJob(jobsByScene.get(scene.id) || []));
   const videos = idle.filter((scene) => hasResumableVideoJob(jobsByScene.get(scene.id) || [])
     || ((scene.video_timing_stale || (!scene.video_url && scene.status !== "done")) && videoReadinessReason(scene, project, models) === null));
   return { scenes, running, attention, complete, stills, videos, jobsByScene };

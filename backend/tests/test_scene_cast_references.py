@@ -14,7 +14,7 @@ from test_new_model_workflows import _scene_with_portraits, _image_bytes
 @pytest.mark.parametrize("field", ["description", "image_prompt", "video_prompt"])
 def test_all_scene_content_fields_can_select_cast_but_project_style_cannot(test_engine, tmp_path, field):
     with Session(test_engine) as db:
-        scene = _scene_with_portraits(db, tmp_path, "wan-3.0", "720p", mode="character")
+        scene = _scene_with_portraits(db, tmp_path, "happywan", "720p", mode="character")
         project = db.get(Project, scene.project_id)
         project.style = "Use Morgan's cool palette and soft film grain."
         scene.description = scene.image_prompt = scene.video_prompt = "A wide landscape."
@@ -28,7 +28,7 @@ def test_all_scene_content_fields_can_select_cast_but_project_style_cannot(test_
 @pytest.mark.asyncio
 async def test_openrouter_request_keeps_visual_style_without_adding_its_named_portrait(test_engine, tmp_path, submitted_payloads):
     with Session(test_engine) as db:
-        scene = _scene_with_portraits(db, tmp_path, "wan-3.0", "720p", mode="character")
+        scene = _scene_with_portraits(db, tmp_path, "happywan", "720p", mode="character")
         project = db.get(Project, scene.project_id)
         project.style = "Use Morgan's cool palette and soft film grain."
         db.add(project); db.commit()
@@ -50,7 +50,7 @@ async def test_still_generation_uses_scene_cast_without_style_only_reference(tes
     monkeypatch.setattr(openrouter, "generate_image", image)
     monkeypatch.setattr(generation, "validate_media", lambda *args: None)
     with Session(test_engine) as db:
-        scene = _scene_with_portraits(db, tmp_path, "wan-3.0", "720p")
+        scene = _scene_with_portraits(db, tmp_path, "happywan", "720p")
         project = db.get(Project, scene.project_id)
         project.style = "Use Morgan's cool palette and soft film grain."
         scene.image_prompt = "The performer stands still."
@@ -65,9 +65,10 @@ async def test_still_generation_uses_scene_cast_without_style_only_reference(tes
 
 
 @pytest.mark.asyncio
-async def test_seedance_song_request_does_not_upload_style_only_character(test_engine, tmp_path, fal_transport):
+async def test_happywan_song_request_does_not_upload_style_only_character(test_engine, tmp_path, fal_transport, monkeypatch):
+    monkeypatch.setattr(generation, "_validate_wan_reference_image", lambda path: None)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "seedance-2.0")
+        scene = make_scene(db, tmp_path, "happywan")
         scene.audio_sync_enabled = True
         project = db.get(Project, scene.project_id)
         project.style = "Use Morgan's cool palette and soft film grain."
@@ -80,5 +81,5 @@ async def test_seedance_song_request_does_not_upload_style_only_character(test_e
         await generation._run_pipeline(scene, db, test_engine, phase="video")
         _, payload = fal_transport["payloads"][0]
         assert "Morgan" in payload["prompt"]
-        assert len(payload["image_urls"]) == 2  # scene image and Alex portrait
+        assert len(payload["reference_image_urls"]) == 2  # scene image and Alex portrait
         assert portrait not in fal_transport["uploads"]

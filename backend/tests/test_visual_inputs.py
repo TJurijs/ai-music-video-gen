@@ -38,7 +38,7 @@ def seed(db, tmp_path):
     db.add_all([project, foreign]); db.flush()
     source = Scene(project_id=project.id, order=1, audio_start=0, audio_end=5)
     target = Scene(project_id=project.id, order=2, audio_start=5, audio_end=10,
-                   video_model="wan-3.0", chain_from_prev=True)
+                   video_model="happywan", chain_from_prev=True)
     other = Scene(project_id=foreign.id, order=1, audio_start=0, audio_end=5)
     db.add_all([source, target, other]); db.flush()
     assets = []
@@ -129,8 +129,8 @@ async def test_first_frame_adds_active_variant_without_changing_existing_video(t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model,mode,audio", [
-    ("wan-3.0", "character", False), ("wan-3.0", "frame", True),
-    ("seedance-2.0-fast", "frame", True), ("heygen-video-1", "character", False),
+    ("happywan", "character", False), ("happywan", "frame", True),
+    ("seedance-2.6", "character", False),
 ])
 async def test_first_frame_rejects_reference_only_mode_before_capture(test_engine, tmp_path, monkeypatch, model, mode, audio):
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
@@ -171,7 +171,7 @@ async def test_first_frame_rechecks_selected_mode_after_capture(test_engine, tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["wan-2.7", "ltx-2.5-fast"])
+@pytest.mark.parametrize("model", ["h3-max-turbo", "ltx-2.5-fast"])
 async def test_first_frame_allows_supported_audio_routes_without_switching_settings(test_engine, tmp_path, monkeypatch, model):
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
     with Session(test_engine) as db:

@@ -1,24 +1,8 @@
-"""Generation orchestrator: image → video per scene.
+"""Generate a scene's still and video using the selected provider mode.
 
-Three video providers, picked per scene:
-
-1) OpenRouter image-to-video (default) — most scenes. Sends a first_frame
-   (the scene's reference still or, when chained, the prev scene's
-   extracted last frame) + optional input_references (Seedance only) to
-   OpenRouter's /videos endpoint. Cheap, no audio.
-
-2) fal audio-driven video (opt-in via `scene.audio_sync_enabled`). Seedance
-   and Wan 3 R2V use the song slice + character references with no exact first frame;
-   Wan 2.7 I2V and LTX 2.5 Fast/Pro A2V use the song slice + scene/chained
-   first frame. LTX Pro also offers a separate frame-only route.
-
-3) Direct HeyGen Video 1: exact first-frame animation, character references,
-   or the scene song plus named character portraits and a composition still.
-   Saved idempotent requests recover uncertain submissions without a new charge.
-
-Other lipsync paths (post-process via OmniHuman / LatentSync / etc) were
-explored and removed; the song's audio is otherwise muxed verbatim at the
-assembly stage. Runs as a FastAPI BackgroundTask.
+OpenRouter supports frame or reference input. The fal modes add Kling
+Elements, image-guided motion, song-driven performances and HappyWan
+song references. Assembly uses the original song in every case.
 """
 
 import asyncio
@@ -34,15 +18,22 @@ import httpx
 from sqlmodel import Session, select, or_, and_
 from app.config import FAL_FRAME_AUDIO_ROUTES, settings, VIDEO_MODELS, IMAGE_MODELS, video_durations, video_uses_audio_input
 from app.models import Scene, SceneAsset, GenerationJob, Project, Character, Song
-from app.services import openrouter, fal_client, heygen, pricing
+from app.services import openrouter, fal_client, pricing
 from app.services.image_models import check_image_references, image_extension
 from app.services.media_files import remove_storage_file, validate_media
 from app.services.versioning import make_active
 from app.services.scene_timing import active_video_timing_matches
 from app.services.end_frame import target_end_frame, extract_anchor
 from app.services.provider_io import log_provider, RemoteJobFailedError
-from app.services.video_capabilities import SEEDANCE_REFERENCE_LIMIT, WAN_REFERENCE_LIMIT, validate_reference_count, video_capability_routes
+from app.services.video_capabilities import WAN_REFERENCE_LIMIT, video_capability_routes
 from app.services.reference_inputs import explicit_references, unique_paths, reference_prompt
+
+# These are saved request labels, never submit targets. Older paid jobs
+# still need the same duration checks when retrieving their results.
+_FRAME_AUDIO_RESULTS = frozenset(FAL_FRAME_AUDIO_ROUTES.values()) | {
+    "wan-i2v-audio", "h3-max-audio", "h3-max-lip-sync", "seedance-2.6-fal-audio",
+    "seedance-2.5-flash-fal-audio", "seedance-2.5-fal-audio",
+}
 
 
 def _sync_scene_pointer(scene: Scene, asset_type: str, file_path: str | None) -> None:
@@ -410,7 +401,6 @@ async def _run_pipeline(
         db.commit()
         resume = (
             _resume_fal_video_job if resumable.provider == "fal"
-            else _resume_heygen_video_job if resumable.provider == "heygen"
             else _resume_openrouter_video_job
         )
         await resume(scene, db, resumable, engine)
@@ -445,11 +435,7 @@ async def _run_pipeline(
         _fal_frame_settings(scene, db, model_cfg)
         if not settings.fal_api_key:
             raise RuntimeError("FAL_API_KEY is missing. No image or video generation was submitted.")
-    if model_cfg.get("provider") == "heygen" and not settings.heygen_api_key.strip():
-        raise RuntimeError("HEYGEN_API_KEY is missing. No image or video generation was submitted.")
-    if model_cfg.get("provider") == "heygen":
-        _heygen_inputs(scene, db, allow_missing_still=needs_still)
-    if use_audio_sync and model_cfg.get("provider") != "heygen" and not settings.fal_api_key:
+    if use_audio_sync and not settings.fal_api_key:
         raise RuntimeError(
             "Audio-sync requires FAL_API_KEY in .env. Add the key or turn "
             "off audio-sync on this scene. No image or video generation was submitted."
@@ -457,12 +443,10 @@ async def _run_pipeline(
     if use_audio_sync and model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
         _frame_audio_request_settings(scene, db, model_cfg)
     if use_audio_sync and model_cfg.get("audio_input_mode") == "wan_r2v":
-        _wan_reference_request_settings(scene, db, model_cfg)
+        _wan_reference_request_settings(scene, db, model_cfg, pending_still=needs_still)
         reference_paths, _, _ = _wan_reference_paths(scene, db, allow_missing_still=needs_still)
         for path in reference_paths:
             await asyncio.to_thread(_validate_wan_reference_image, path)
-    if use_audio_sync and model_cfg.get("fal_r2v_model_id") and model_cfg.get("audio_input_mode") != "wan_r2v":
-        _validate_seedance_reference_inputs(scene, db, model_cfg, pending_still=needs_still)
 
     if needs_still:
         await _generate_image(scene, db)
@@ -471,15 +455,13 @@ async def _run_pipeline(
 
     if use_fal_frames:
         await _generate_video_fal_frames(scene, db, model_cfg, engine=engine)
-    elif model_cfg.get("provider") == "heygen":
-        await _generate_video_heygen(scene, db, model_cfg, engine=engine)
     elif use_audio_sync:
         if model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
             await _generate_video_fal_frame_audio(scene, db, model_cfg, engine=engine)
         elif model_cfg.get("audio_input_mode") == "wan_r2v":
             await _generate_video_fal_reference_audio(scene, db, model_cfg, engine=engine)
         else:
-            await _generate_video_fal_seedance_audio(scene, db, model_cfg, engine=engine)
+            raise RuntimeError("Unsupported song input. Choose a current video model.")
     else:
         await _generate_video_openrouter(scene, db, model_cfg, engine=engine)
 
@@ -825,7 +807,7 @@ async def _resume_fal_video_job(
             actual = await asyncio.to_thread(_probe_duration, dest)
             if actual is None or abs(actual - snapshot["duration"]) > 0.05:
                 raise RuntimeError(f"{snapshot.get('model_key', 'fal')} returned {actual}s for a {snapshot['duration']}s scene. The active video was preserved. Resume retrieves the same provider job without a new render charge.")
-        if snapshot.get("route") in (*FAL_FRAME_AUDIO_ROUTES.values(), "wan-r2v-audio"):
+        if snapshot.get("route") in _FRAME_AUDIO_RESULTS or snapshot.get("route") == "wan-r2v-audio":
             await _conform_fal_audio_duration(dest, snapshot["duration"], snapshot["route"])
         await _prepare_generated_video(scene, dest)
         rendered_duration = await asyncio.to_thread(_probe_duration, dest)
@@ -852,7 +834,7 @@ async def _resume_fal_video_job(
                 "audio_synced": route not in ("kling-elements", "fal-frames"),
                 "audio_reference_used": route not in ("kling-elements", "fal-frames"),
                 "reference_mode": (
-                    "frame" if route in (*FAL_FRAME_AUDIO_ROUTES.values(), "kling-elements", "fal-frames") else "references"
+                    "frame" if route in _FRAME_AUDIO_RESULTS or route in ("kling-elements", "fal-frames") else "references"
                 ),
                 "frame_anchoring": snapshot.get("frame_anchoring"),
                 "image_refs": snapshot.get("image_refs"),
@@ -1285,10 +1267,8 @@ def _frame_audio_request_settings(scene: Scene, db: Session, model_cfg: dict) ->
 
 def _validate_frame_audio_prompt(prompt: str, model_cfg: dict, duration: int) -> None:
     mode = model_cfg.get("audio_input_mode")
-    if mode in ("h3_max", "h3_turbo") and len(prompt) > 50000:
+    if mode == "h3_turbo" and len(prompt) > 50000:
         raise RuntimeError("H3 Max accepts at most 50,000 prompt characters including the visual style.")
-    if mode == "wan_i2v" and len(prompt) > 5000:
-        raise RuntimeError("Wan 2.7 song sync accepts at most 5,000 prompt characters, including the project style.")
     if mode == "h3_director":
         from app.services import fal_director
         if not fal_director.transport_available():
@@ -1299,7 +1279,7 @@ def _validate_frame_audio_prompt(prompt: str, model_cfg: dict, duration: int) ->
 
 
 def _validate_fal_audio_start_frame(path: str, config: dict) -> None:
-    limit_mb = config.get("frame_max_mb", 20 if config.get("audio_input_mode") == "wan_i2v" else None)
+    limit_mb = config.get("frame_max_mb")
     if limit_mb and os.path.getsize(path) > limit_mb * 1024 * 1024:
         raise RuntimeError(f"{config['name']}'s first frame must be at most {limit_mb} MB. Use a smaller scene image.")
 
@@ -1439,24 +1419,12 @@ async def _generate_video_fal_frame_audio(
                 submission = await fal_client.submit_ltx_audio_video(
                     **common, aspect_ratio=aspect,
                 )
-            elif mode == "h3_lip_sync":
-                submission = await fal_client.submit_h3_lip_sync(
-                    snapshot["model_id"], image_url, audio_url, resolution,
-                )
-            elif mode in ("h3_max", "h3_turbo"):
+            elif mode == "h3_turbo":
                 submission = await fal_client.submit_h3_max_video(
                     **common, duration=duration, resolution=resolution, end_image_url=end_url,
                 )
-            elif mode in ("seedance_25_frames", "seedance_26_frames", "seedance_25_flash_frames"):
-                submission = await fal_client.submit_seedance_25_audio_video(
-                    **common, duration=duration, resolution=resolution,
-                    aspect_ratio=aspect, end_image_url=end_url,
-                )
             else:
-                submission = await fal_client.submit_wan_audio_video(
-                    **common, duration=duration, resolution=resolution,
-                    **({"end_image_url": end_url} if end_url else {}),
-                )
+                raise RuntimeError("Unsupported song input. Choose a current video model.")
             request_id = submission.get("request_id")
             if not request_id:
                 raise RuntimeError(f"fal returned no request_id: {submission}")
@@ -1539,10 +1507,12 @@ async def _generate_video_fal_frame_audio(
 
 
 # ---------------------------------------------------------------------------
-# fal Seedance reference-to-video (audio-sync path, per-scene opt-in)
+# HappyWan reference-to-video with optional cast and the scene's song excerpt
 # ---------------------------------------------------------------------------
 
-def _wan_reference_request_settings(scene: Scene, db: Session, model_cfg: dict) -> tuple:
+def _wan_reference_request_settings(
+    scene: Scene, db: Session, model_cfg: dict, *, pending_still: bool = False,
+) -> tuple:
     """Validate the selected Wan family before any upload or paid still."""
     raw_duration = scene.audio_end - scene.audio_start
     durations = video_durations(model_cfg, True)
@@ -1553,7 +1523,7 @@ def _wan_reference_request_settings(scene: Scene, db: Session, model_cfg: dict) 
         )
     duration, resolution, aspect, prompt = _frame_audio_request_settings(scene, db, model_cfg)
     prompt += "\n\nUse Audio 1 as the song reference for the visible performance and movement."
-    paths, has_frame, _ = _wan_reference_paths(scene, db, allow_missing_still=True)
+    paths, has_frame, _ = _wan_reference_paths(scene, db, allow_missing_still=pending_still)
     cast = db.exec(select(Character).where(Character.project_id == scene.project_id)).all()
     for index, path in enumerate(paths, start=1):
         roles = []
@@ -1565,8 +1535,8 @@ def _wan_reference_request_settings(scene: Scene, db: Session, model_cfg: dict) 
         if roles:
             prompt += f"\nImage {index}: {'; '.join(roles)}."
     prompt = reference_prompt(prompt, paths, explicit_references(scene, db, "video"))
-    if len(prompt) > 20000:
-        raise RuntimeError(f"{model_cfg['name']} accepts at most 20,000 prompt characters, including project style and audio guidance.")
+    if len(prompt) > 25000:
+        raise RuntimeError(f"{model_cfg['name']} accepts at most 25,000 prompt characters, including project style and audio guidance.")
     song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
     if not song or not song.file_path or not os.path.isfile(song.file_path):
         raise RuntimeError("The project song file is missing. Reference audio cannot be sliced.")
@@ -1597,7 +1567,8 @@ def _wan_reference_paths(
     has_frame = bool(frame and os.path.isfile(frame))
     portraits = _video_reference_paths(scene, db)
     paths = unique_paths(([frame] if has_frame else []) + portraits)
-    # The pipeline creates a scene still before video generation when missing.
+    # Portrait-only requests do not create an extra still. A forced still
+    # counts once when validating the actual generation phase below.
     pending_still = allow_missing_still and not has_frame and not scene.chain_from_prev
     if len(paths) + int(pending_still) > maximum:
         raise RuntimeError(f"{model_name} accepts at most {maximum} reference images including the scene still, named portraits and attached images. Remove some references or set them to Image only.")
@@ -1648,50 +1619,11 @@ def _validate_wan_reference_image_content(path: str, size: int, modified: int) -
             raise RuntimeError("PNG reference images must be opaque. Flatten the transparent background first.")
 
 
-def _validate_seedance_reference_inputs(scene: Scene, db: Session, model_cfg: dict, *, pending_still: bool = False) -> None:
-    """Validate the actual audio route before paid still generation or submission."""
-    _exact_video_duration(scene, model_cfg)
-    resolutions = model_cfg.get("audio_resolutions") or model_cfg["resolutions"]
-    if scene.resolution not in resolutions:
-        raise RuntimeError(f"{model_cfg['name']} audio mode does not support {scene.resolution}. Choose {', '.join(resolutions)} before generating.")
-    project = db.get(Project, scene.project_id)
-    aspect = project.aspect_ratio if project else "16:9"
-    aspects = model_cfg.get("audio_aspects") or model_cfg["aspects"]
-    if aspect not in aspects:
-        raise RuntimeError(f"{model_cfg['name']} audio mode does not support project aspect {aspect}. Supported aspects: {', '.join(aspects)}.")
-    _validate_video_references(scene, db, model_cfg)
-    portraits = _video_reference_paths(scene, db)
-    frame = scene.reference_image_path
-    if scene.chain_from_prev:
-        previous = db.exec(select(Scene).where(
-            Scene.project_id == scene.project_id, Scene.order == scene.order - 1,
-        )).first()
-        frame = previous.extracted_last_frame_path if previous else None
-        if previous and not active_video_timing_matches(db, previous):
-            raise RuntimeError(
-                f"Scene {previous.order}'s video belongs to an earlier song window. "
-                "Regenerate it for its current timing before using its final frame."
-            )
-        if not frame or not os.path.isfile(frame):
-            raise RuntimeError("Generate the previous scene before using its last frame.")
-    has_frame = bool(frame and os.path.isfile(frame))
-    count = len(unique_paths(([frame] if has_frame else []) + portraits)) + int(pending_still and not has_frame)
-    validate_reference_count(count, SEEDANCE_REFERENCE_LIMIT, model_cfg["name"])
-
-
-async def _generate_video_fal_seedance_audio(
-    scene: Scene, db: Session, model_cfg: dict, engine=None,
-) -> None:
-    """Keep the Seedance entry point while sharing the reference lifecycle."""
-    await _generate_video_fal_reference_audio(scene, db, model_cfg, engine=engine)
-
-
 async def _generate_video_fal_reference_audio(
     scene: Scene, db: Session, model_cfg: dict, engine=None,
 ) -> None:
-    """Shared fal R2V lifecycle, with separate Wan and Seedance contracts."""
-    is_wan = model_cfg.get("audio_input_mode") == "wan_r2v"
-    route = "wan-r2v-audio" if is_wan else "seedance-r2v"
+    """Render a HappyWan shot using image references and the original song excerpt."""
+    route = "wan-r2v-audio"
     model_name = model_cfg.get("name", scene.video_model)
     if not settings.fal_api_key:
         raise RuntimeError(
@@ -1711,120 +1643,19 @@ async def _generate_video_fal_reference_audio(
         return
 
     references = _validate_video_references(scene, db, model_cfg)
-    if not is_wan:
-        _validate_seedance_reference_inputs(scene, db, model_cfg)
-
     fal_model_id = model_cfg["fal_r2v_model_id"]
+    duration, resolution, aspect_ratio, prompt = _wan_reference_request_settings(scene, db, model_cfg)
+    image_ref_paths, n_frame, previous_scene_id = _wan_reference_paths(scene, db)
+    for path in image_ref_paths:
+        await asyncio.to_thread(_validate_wan_reference_image, path)
 
-    duration = _exact_video_duration(scene, model_cfg)
-
-    supported_res = (
-        model_cfg.get("audio_resolutions")
-        or model_cfg.get("resolutions")
-        or ["720p"]
-    )
-    resolution = scene.resolution if scene.resolution in supported_res else supported_res[0]
-
-    project = db.get(Project, scene.project_id)
-    aspect_ratio = project.aspect_ratio if project else "16:9"
-    if aspect_ratio not in (model_cfg.get("aspects") or []):
-        aspect_ratio = (model_cfg.get("aspects") or ["16:9"])[0]
-
-    # Build the prompt + style suffix (same as OpenRouter route).
-    prompt = scene.video_prompt or scene.description or "Cinematic music video shot"
-    prompt = _append_style(prompt, db, scene.project_id)
-    if is_wan:
-        duration, resolution, aspect_ratio, prompt = _wan_reference_request_settings(scene, db, model_cfg)
-
-    # Build the list of reference images Seedance R2V will see. The model
-    # accepts up to 9 image_urls and treats them all as references with no
-    # "first frame" semantics — it composes the shot itself, biased by
-    # whichever images it sees. We pack the list in this order:
-    #
-    #   1. Scene first-frame source (chained prev's last frame, OR this
-    #      scene's planned still). Gives compositional + setting anchor.
-    #   2. Character portraits for any cast member named in the prompt.
-    #      Provides identity anchor (~70% weight per ByteDance docs).
-    #
-    # At least ONE image is required by fal — if no first-frame source AND
-    # no named character with a portrait, we surface an actionable error.
-    image_ref_paths: list[str] = []
-
-    # 1) First-frame source
-    if scene.chain_from_prev:
-        prev_scene = db.exec(select(Scene).where(
-            Scene.project_id == scene.project_id,
-            Scene.order == scene.order - 1,
-        )).first()
-        if prev_scene and not active_video_timing_matches(db, prev_scene):
-            raise RuntimeError(
-                f"Scene {prev_scene.order}'s video belongs to an earlier song window. "
-                "Regenerate it for its current timing before using its final frame."
-            )
-        if prev_scene and prev_scene.extracted_last_frame_path and os.path.exists(
-            prev_scene.extracted_last_frame_path
-        ):
-            image_ref_paths.append(prev_scene.extracted_last_frame_path)
-    elif scene.reference_image_path and os.path.exists(scene.reference_image_path):
-        image_ref_paths.append(scene.reference_image_path)
-
-    # 2) Character portraits
-    n_frame = int(bool(image_ref_paths))
-    char_ref_paths = _video_reference_paths(scene, db)
-    image_ref_paths.extend(char_ref_paths)
-    image_ref_paths = unique_paths(image_ref_paths)
-    previous_scene_id = None
-    if is_wan:
-        image_ref_paths, n_frame, previous_scene_id = _wan_reference_paths(scene, db)
-        for path in image_ref_paths:
-            await asyncio.to_thread(_validate_wan_reference_image, path)
-    if not is_wan:
-        prompt = reference_prompt(prompt, image_ref_paths, references)
-
-    if not image_ref_paths:
-        raise RuntimeError(
-            "Audio-sync (Seedance R2V) needs at least one reference image. "
-            "Either generate this scene's reference still (click Img), or "
-            "mention a cast character with a portrait in the prompt. The "
-            "fal endpoint doesn't accept a first_frame, but it does take "
-            "up to 9 image_urls — your still and character portraits both "
-            "go in there as references."
-        )
-
-    # Every selected identity must reach the provider; never discard a
-    # character reference to squeeze an incompatible selection into a job.
-    if not is_wan:
-        validate_reference_count(len(image_ref_paths), SEEDANCE_REFERENCE_LIMIT, model_cfg["name"])
-
-    # Slice the scene's audio window from the song. fal needs a public URL
-    # so we upload after slicing.
-    if is_wan:
-        audio_path = await _extract_audio_segment(scene, db, max_duration=duration, lossless=True)
-    else:
-        audio_path = await _extract_audio_segment(
-            scene, db, max_duration=duration - 0.15,
-        )
-
-    # Probe the actual on-disk audio duration. This is the most common
-    # cause of "I asked for 15s but got 9s out of Seedance R2V": the song
-    # ended before the scene window did, so ffmpeg's slice is shorter than
-    # requested, and the model caps the video to match the audio.
+    audio_path = await _extract_audio_segment(scene, db, max_duration=duration, lossless=True)
     audio_actual_dur = await asyncio.to_thread(_probe_duration, audio_path)
-    if is_wan:
-        maximum = max(video_durations(model_cfg, True))
-        if audio_actual_dur is None or audio_actual_dur > maximum + 0.0001 or abs(audio_actual_dur - duration) > 0.01:
-            raise RuntimeError(f"{model_name} reference audio must match the requested scene length and be at most {maximum} seconds.")
-        if os.path.getsize(audio_path) > 15 * 1024 * 1024:
-            raise RuntimeError(f"{model_name} reference audio must be at most 15 MB.")
-    if audio_actual_dur is not None and audio_actual_dur < (duration - 0.3):
-        # The slice is meaningfully shorter than we asked for — log a
-        # warning so the user sees the cap reason in the backend output.
-        log_provider(
-            f"[fal {route}] WARNING scene {scene.id}: requested duration "
-            f"{duration}s but audio slice is only {audio_actual_dur:.2f}s long. "
-            f"The song probably ended before the scene window did. fal will "
-            f"likely cap the rendered video to ~{audio_actual_dur:.1f}s."
-        )
+    maximum = max(video_durations(model_cfg, True))
+    if audio_actual_dur is None or audio_actual_dur > maximum + 0.0001 or abs(audio_actual_dur - duration) > 0.01:
+        raise RuntimeError(f"{model_name} reference audio must match the requested scene length and be at most {maximum} seconds.")
+    if os.path.getsize(audio_path) > 15 * 1024 * 1024:
+        raise RuntimeError(f"{model_name} reference audio must be at most 15 MB.")
 
     # Bound memory and network usage for casts of up to 50 images.
     slots = asyncio.Semaphore(4)
@@ -1835,7 +1666,7 @@ async def _generate_video_fal_reference_audio(
     audio_url = uploaded[0]
     image_ref_urls = list(uploaded[1:])
 
-    cost, detail = pricing.video_cost_fal_seedance_r2v(
+    cost, detail = pricing.video_cost_fal_reference(
         scene.video_model, duration, resolution,
     )
     char_count = len(_generation_reference_paths(scene, db, "video", references=references, characters_only=True))
@@ -1870,11 +1701,7 @@ async def _generate_video_fal_reference_audio(
         if submission is None:
             if engine and _check_cancelled(engine, scene.id):
                 raise asyncio.CancelledError()
-            submit_reference = (
-                fal_client.submit_wan_reference_audio_video if is_wan
-                else fal_client.submit_seedance_audio_video
-            )
-            submission = await submit_reference(
+            submission = await fal_client.submit_wan_reference_audio_video(
                 fal_model_id=fal_model_id,
                 prompt=prompt,
                 image_urls=image_ref_urls,
@@ -1919,8 +1746,7 @@ async def _generate_video_fal_reference_audio(
             f"scene_{scene.id}_{uuid.uuid4().hex}.mp4",
         )
         await fal_client.download_file(video_url, dest)
-        if is_wan:
-            await asyncio.to_thread(_conform_audio_driven_video_duration, dest, duration)
+        await asyncio.to_thread(_conform_audio_driven_video_duration, dest, duration)
         await _prepare_generated_video(scene, dest)
 
         # Probe the actual rendered duration. If it's noticeably shorter
@@ -1998,15 +1824,15 @@ async def _extract_audio_segment(
 ) -> str:
     """Slice and silence-pad a scene window to its requested audio length.
 
-    Seedance callers retain their explicit 150ms safety margin. Wan/LTX
-    use PCM WAV, with no encoder padding or margin, to preserve exact timing.
-    Cache keys include the source file version; incomplete writes are atomic.
+    Lossless requests use PCM WAV without encoder padding. Match the preview
+    time window unless the caller specifies a shorter limit. Cache keys
+    include the source file version and writes are atomic.
     """
     song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
     if not song or not song.file_path or not os.path.isfile(song.file_path):
         raise RuntimeError(
             "No song file on disk for this project — can't slice audio. "
-            "Re-upload or re-generate the song before using audio-sync."
+            "Upload the song again before using audio sync."
         )
 
     # Match the studio's millisecond timeline for both playback and generation.
@@ -2101,191 +1927,6 @@ def _exact_video_duration(scene: Scene, model_cfg: dict) -> int:
     return duration
 
 
-def _heygen_inputs(scene: Scene, db: Session, *, allow_missing_still: bool = False) -> tuple[str, list[str], str]:
-    """Separate exact-frame inputs from references; portraits anchor identity."""
-    cfg = VIDEO_MODELS[scene.video_model]
-    references = _validate_video_references(scene, db, cfg)
-    audio = video_uses_audio_input(cfg, scene.audio_sync_enabled)
-    reference = audio or scene.video_reference_mode == "character"
-    mode = "reference_to_video" if reference else "image_to_video"
-    raw_prompt = scene.video_prompt or scene.description or "Cinematic music video shot"
-    prompt = _append_style(raw_prompt, db, scene.project_id)
-    portraits = _video_reference_paths(scene, db) if reference else []
-    frame = scene.reference_image_path
-    if scene.chain_from_prev:
-        if reference and not audio:
-            raise RuntimeError("Character-reference mode and scene chaining are mutually exclusive.")
-        previous = db.exec(select(Scene).where(
-            Scene.project_id == scene.project_id, Scene.order == scene.order - 1,
-        )).first()
-        if not previous or not active_video_timing_matches(db, previous):
-            raise RuntimeError("The previous scene needs a video matching its current song timing.")
-        frame = previous.extracted_last_frame_path
-        if not frame or not os.path.isfile(frame):
-            raise RuntimeError("Generate the previous scene's video before using its final frame.")
-    paths = unique_paths(portraits)
-    if not reference or audio:
-        if frame and os.path.isfile(frame):
-            if frame not in paths:
-                paths.append(frame)
-        elif not allow_missing_still and not paths:
-            raise RuntimeError("HeyGen needs a scene image or a named character with an active portrait.")
-    if reference and not paths and not allow_missing_still:
-        raise RuntimeError("HeyGen reference mode needs a named character portrait or scene image.")
-    pending_frame = audio and allow_missing_still and not (frame and os.path.isfile(frame))
-    if len(paths) + int(pending_frame) > 9:
-        raise RuntimeError("HeyGen accepts at most nine reference images, including named portraits and attached images. Remove some references or set them to Image only.")
-    characters = db.exec(select(Character).where(Character.project_id == scene.project_id)).all()
-    labels = []
-    if reference:
-        for index, path in enumerate(paths, 1):
-            if any(ref["file_path"] == path for ref in references):
-                continue
-            names = [c.name for c in characters if c.reference_image_path == path and path in portraits]
-            if names:
-                labels.append(f"<Picture {index}> is the authoritative portrait of {', '.join(names)}. Preserve this character's face, hair and identity.")
-            else:
-                labels.append(f"<Picture {index}> guides the setting, lighting and composition. Character identity must follow the separately supplied portraits.")
-        prompt += "\n\n[REFERENCE IMAGES]\n" + "\n".join(labels)
-        prompt = reference_prompt(prompt, paths, references, picture=True)
-    if audio:
-        prompt += (
-            "\n\n[SONG REFERENCE]\n<Audio 1> is the exact song excerpt for this scene. "
-            "Synchronize the described performance and mouth movements to its recorded sung vocal, "
-            "including its language, rhythm, sustained notes and breaths. During instrumental pauses, "
-            "do not invent speech or singing. Do not replace, translate, paraphrase or change the song's timing."
-        )
-    if len(prompt) > 16000:
-        raise RuntimeError("HeyGen accepts at most 16,000 prompt characters, including style and reference instructions.")
-    for path in paths:
-        if os.path.getsize(path) > 16 * 1024 * 1024:
-            raise RuntimeError("HeyGen reference images must be at most 16 MB.")
-    return mode, paths, prompt
-
-
-async def _generate_video_heygen(scene: Scene, db: Session, model_cfg: dict, engine=None) -> None:
-    duration = int(round(scene.audio_end - scene.audio_start))
-    if duration not in model_cfg["durations"]:
-        raise RuntimeError("HeyGen supports whole-second scene lengths from 5 to 15 seconds.")
-    if scene.resolution not in model_cfg["resolutions"]:
-        raise RuntimeError("Choose 480p or 768p before generating with HeyGen.")
-    project = db.get(Project, scene.project_id)
-    aspect = project.aspect_ratio if project else "16:9"
-    if aspect not in model_cfg["aspects"]:
-        raise RuntimeError(f"HeyGen does not support project aspect {aspect}.")
-    mode, paths, prompt = _heygen_inputs(scene, db)
-    audio = video_uses_audio_input(model_cfg, scene.audio_sync_enabled)
-    audio_path = await _extract_audio_segment(scene, db, max_duration=duration, lossless=True) if audio else None
-    cost, detail = pricing.video_cost_heygen(duration, scene.resolution, reference=mode == "reference_to_video")
-    snapshot = {
-        "route": "heygen-reference-audio" if audio else "heygen-references" if mode == "reference_to_video" else "heygen-frame",
-        "model_key": scene.video_model, "model_id": model_cfg["model_id"],
-        "duration": duration, "resolution": scene.resolution, "aspect_ratio": aspect,
-        "reference_mode": "song" if audio else scene.video_reference_mode,
-        "audio_synced": audio, "audio_start": scene.audio_start, "audio_end": scene.audio_end,
-        "chained_from": scene.order - 1 if scene.chain_from_prev else None,
-        "char_refs": len(_generation_reference_paths(scene, db, "video", characters_only=True)) if mode == "reference_to_video" else 0,
-        "image_refs": len(paths),
-        "visual_references": explicit_references(scene, db, "video"),
-        "reference_image_paths": paths,
-        "idempotency_key": str(uuid.uuid4()),
-    }
-    scene.status = "generating_video"
-    db.add(scene)
-    job = _create_job(db, scene, "video", "heygen", cost, detail, request_snapshot=snapshot)
-    try:
-        refs = []
-        for index, path in enumerate(paths):
-            if engine and _check_cancelled(engine, scene.id):
-                raise asyncio.CancelledError()
-            asset_id = await heygen.upload_file(path, snapshot["idempotency_key"] + f":image:{index}")
-            refs.append({"type": "asset_id", "asset_id": asset_id})
-        payload = {
-            "model": model_cfg["model_id"], "mode": mode, "prompt": prompt,
-            "prompt_enhancement": "disabled", "duration": duration,
-            "resolution": scene.resolution, "aspect_ratio": aspect,
-        }
-        if mode == "image_to_video":
-            payload["image"] = refs[0]
-        else:
-            payload["reference_images"] = refs
-        if audio_path:
-            asset_id = await heygen.upload_file(audio_path, snapshot["idempotency_key"] + ":audio")
-            payload["reference_audio"] = [{"type": "asset_id", "asset_id": asset_id}]
-        if engine and _check_cancelled(engine, scene.id):
-            raise asyncio.CancelledError()
-        # Persist exactly the payload we'll submit. A connection lost after
-        # acceptance can then be recovered with the same idempotency key.
-        snapshot["payload"] = payload
-        job.request_json = json.dumps(snapshot, ensure_ascii=False)
-        job.status = "running"
-        db.add(job)
-        db.commit()
-    except asyncio.CancelledError:
-        job.status = "cancelled"
-        job.error = "Cancelled before video submission."
-        db.add(job); db.commit()
-        raise
-    except Exception as exc:
-        job.status = "failed"
-        job.error = str(exc)
-        db.add(job); db.commit()
-        raise
-    await _resume_heygen_video_job(scene, db, job, engine)
-
-
-async def _resume_heygen_video_job(scene: Scene, db: Session, job: GenerationJob, engine=None) -> None:
-    snapshot = _job_snapshot(job)
-    dest = None
-    try:
-        if not job.external_id:
-            payload = snapshot.get("payload")
-            idem = snapshot.get("idempotency_key")
-            if not payload or not idem:
-                raise RuntimeError("The saved HeyGen submission is missing its payload or idempotency key.")
-            if (datetime.utcnow() - job.created_at).total_seconds() >= 24 * 3600:
-                raise heygen.RemoteJobPendingError(
-                    "HeyGen's 24-hour idempotency window expired before a video ID was saved. "
-                    "Reconcile this request with HeyGen before another paid submission."
-                )
-            if engine and _check_cancelled(engine, scene.id):
-                raise asyncio.CancelledError()
-            job.external_id = await heygen.submit_video(payload, idem)
-            db.add(job); db.commit()
-        is_cancelled = (lambda: _check_cancelled(engine, scene.id)) if engine else None
-
-        async def fetch_url():
-            return await heygen.poll_video_job(job.external_id, is_cancelled=is_cancelled)
-
-        dest = _storage(scene.project_id, "videos", f"scene_{scene.id}_{uuid.uuid4().hex}.mp4")
-        video_url = await _retrieve_video_result(db, job, dest, fetch_url, heygen.download_file)
-        await _prepare_generated_video(scene, dest)
-        _save_asset(
-            db, scene, "video", dest, model_used=snapshot.get("model_key", "heygen-video-1"),
-            cost_usd=job.cost_usd, cost_detail=job.cost_detail,
-            metadata={key: snapshot.get(key) for key in (
-                "duration", "resolution", "reference_mode", "audio_synced", "char_refs", "image_refs",
-                "chained_from", "audio_start", "audio_end", "visual_references", "reference_image_paths",
-            )} | {"provider": "heygen", "aspect": snapshot.get("aspect_ratio")},
-        )
-        job.status = "completed"
-        job.result_url = video_url
-        job.result_path = dest
-        job.error = None
-    except asyncio.CancelledError:
-        job.status = "running"
-        job.error = "Local polling stopped; resume this existing HeyGen render without another render charge."
-        raise
-    except Exception as exc:
-        if dest and job.result_path != dest:
-            remove_storage_file(dest)
-        _record_video_failure(job, exc)
-        raise
-    finally:
-        job.completed_at = datetime.utcnow() if job.status in ("completed", "failed", "cancelled") else None
-        db.add(job); db.add(scene); db.commit()
-
-
 def _append_style(prompt: str, db: Session, project_id: int) -> str:
     """Append the project's style/mood as a guaranteed suffix on every render
     prompt so the look stays consistent across images and videos regardless
@@ -2339,8 +1980,6 @@ def scene_generation_preflight(
             errors.append("FAL_API_KEY is missing; the saved fal job cannot be retrieved.")
         if provider == "openrouter" and not settings.openrouter_api_key:
             errors.append("OPENROUTER_API_KEY is missing; the saved OpenRouter job cannot be retrieved.")
-        if provider == "heygen" and not settings.heygen_api_key.strip():
-            errors.append("HEYGEN_API_KEY is missing; the saved HeyGen job cannot be retrieved.")
         if provider == "fal" and not resumable.result_url and not isinstance(snapshot.get("submission"), dict):
             errors.append("The saved fal request is missing its queue URLs; restore the saved request before resuming.")
         return {
@@ -2473,23 +2112,6 @@ def scene_generation_preflight(
                 except RuntimeError as exc:
                     errors.append(str(exc))
                 video_cost_estimate, _ = pricing.video_cost(scene.video_model, duration, resolution)
-            elif model_cfg.get("provider") == "heygen":
-                provider = "heygen"
-                route = "heygen-reference-audio" if audio_sync else "heygen-references" if character_mode else "heygen-frame"
-                if not settings.heygen_api_key.strip():
-                    errors.append("HEYGEN_API_KEY is missing; HeyGen video generation cannot be submitted.")
-                video_cost_estimate, _ = pricing.video_cost_heygen(
-                    duration, resolution, reference=audio_sync or character_mode,
-                )
-                try:
-                    _heygen_inputs(scene, db, allow_missing_still=image_will_generate)
-                except RuntimeError as exc:
-                    errors.append(str(exc))
-                if audio_sync:
-                    song = db.exec(select(Song).where(Song.project_id == scene.project_id)).first()
-                    if not song or not song.file_path or not os.path.isfile(song.file_path):
-                        errors.append("The project song file is missing; reference audio cannot be sliced.")
-                    warnings.append("HeyGen receives the song and named cast portraits as references. Exact first-frame continuity and precise singing/lip sync are not guaranteed.")
             elif audio_sync:
                 provider = "fal"
                 if model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
@@ -2498,8 +2120,8 @@ def scene_generation_preflight(
                         scene.video_model, duration, resolution,
                     )
                 else:
-                    route = "wan-r2v-audio" if model_cfg.get("audio_input_mode") == "wan_r2v" else "seedance-r2v"
-                    video_cost_estimate, _ = pricing.video_cost_fal_seedance_r2v(
+                    route = "wan-r2v-audio"
+                    video_cost_estimate, _ = pricing.video_cost_fal_reference(
                         scene.video_model, duration, resolution,
                     )
                 if not settings.fal_api_key:
@@ -2567,37 +2189,19 @@ def scene_generation_preflight(
                         "Song sync uses the scene still or chained first frame; separate character portraits are not sent."
                     )
             elif audio_sync:
-                if model_cfg.get("fal_r2v_model_id") and model_cfg.get("audio_input_mode") != "wan_r2v":
+                for validate in (
+                    lambda: _wan_reference_request_settings(scene, db, model_cfg, pending_still=image_will_generate),
+                    lambda: _validate_wan_reference_files(scene, db, allow_missing_still=image_will_generate),
+                ):
                     try:
-                        _validate_seedance_reference_inputs(scene, db, model_cfg, pending_still=image_will_generate)
+                        validate()
                     except RuntimeError as exc:
-                        errors.append(str(exc))
-                if model_cfg.get("audio_input_mode") == "wan_r2v":
-                    for validate in (
-                        lambda: _wan_reference_request_settings(scene, db, model_cfg),
-                        lambda: _validate_wan_reference_files(scene, db, allow_missing_still=image_will_generate),
-                    ):
-                        try:
-                            validate()
-                        except RuntimeError as exc:
-                            if str(exc) not in errors:
-                                errors.append(str(exc))
-                has_seedance_reference = bool(
-                    has_chain_frame
-                    or (not scene.chain_from_prev and (has_still or image_will_generate))
-                    or char_refs
-                )
-                if not has_seedance_reference:
-                    errors.append(
-                        f"{model_cfg.get('name', scene.video_model)} audio mode needs a scene image or a named cast "
-                        "character with an active portrait."
-                    )
+                        if str(exc) not in errors:
+                            errors.append(str(exc))
                 warnings.append(
-                    "Reference audio mode composes a new opening frame; exact "
-                    "first/last-frame conditioning is not used."
+                    "Reference images guide the composition. The model chooses the opening and closing frames."
                 )
-                if model_cfg.get("audio_input_mode") == "wan_r2v":
-                    warnings.append(f"{model_cfg['name']} receives the song as an audio reference. Precise singing or lip sync is not yet verified.")
+                warnings.append(f"{model_cfg['name']} receives the song as an audio reference. Check vocal timing before a full render.")
             elif character_mode:
                 if scene.chain_from_prev:
                     errors.append(
@@ -2681,10 +2285,10 @@ def _find_resumable_video_job(
         .where(
             GenerationJob.scene_id == scene.id,
             GenerationJob.job_type == "video",
-            GenerationJob.provider.in_([provider] if provider else ["openrouter", "fal", "heygen"]),
+            GenerationJob.provider.in_([provider] if provider else ["openrouter", "fal"]),
             GenerationJob.status == "running",
             or_(GenerationJob.external_id.isnot(None), and_(
-                GenerationJob.provider.in_(["heygen", "fal"]), GenerationJob.request_json.isnot(None),
+                GenerationJob.provider == "fal", GenerationJob.request_json.isnot(None),
             )),
         )
         .order_by(GenerationJob.id.desc())
@@ -2705,9 +2309,7 @@ def _record_video_failure(job: GenerationJob, error: Exception) -> None:
     remote render failed. Keep its ID and result URL available for recovery.
     """
     job.status = (
-        "running" if (job.external_id or (
-            job.provider == "heygen" and job.status == "running" and _job_snapshot(job).get("payload")
-        )) and not isinstance(error, RemoteJobFailedError)
+        "running" if job.external_id and not isinstance(error, RemoteJobFailedError)
         else "failed"
     )
     job.error = str(error)

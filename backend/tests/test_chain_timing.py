@@ -11,10 +11,10 @@ from app.services import generation_service as generation
 
 
 @pytest.mark.parametrize("model,audio,route", [
-    ("wan-2.7", False, "_generate_video_openrouter"),
-    ("wan-2.7", True, "_generate_video_fal_frame_audio"),
+    ("happywan", False, "_generate_video_openrouter"),
+    ("h3-max-turbo", True, "_generate_video_fal_frame_audio"),
     ("ltx-2.5-fast", True, "_generate_video_fal_frame_audio"),
-    ("seedance-2.0", True, "_generate_video_fal_seedance_audio"),
+    ("happywan", True, "_generate_video_fal_reference_audio"),
 ])
 @pytest.mark.asyncio
 async def test_stale_upstream_video_blocks_preflight_and_direct_provider_route(
@@ -47,7 +47,7 @@ async def test_stale_upstream_video_blocks_preflight_and_direct_provider_route(
             scene_id=previous.id, asset_type="video", file_path="old.mp4",
             metadata_json=json.dumps({"audio_start": 0, "audio_end": 6}),
         ))
-        # A separate portrait must not allow Seedance to silently ignore its
+        # A separate portrait must not allow HappyWan to silently ignore its
         # selected chain and proceed with a different reference set.
         db.add(Character(project_id=project.id, name="Alex", description="Singer",
                          reference_image_path=str(frame)))

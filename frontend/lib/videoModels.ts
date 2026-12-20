@@ -39,7 +39,7 @@ export function billableVideoSeconds(duration: number, route: Pick<VideoCapabili
 
 export function audioUsesFirstFrame(model: VideoModel | undefined): boolean {
   if (model?.routes) return !!model.routes.find(route => route.mode === "audio")?.firstFrame;
-  return model?.audio_input_mode === "wan_i2v" || model?.audio_input_mode === "ltx_a2v";
+  return model?.audio_input_mode === "ltx_a2v" || model?.audio_input_mode === "h3_turbo" || model?.audio_input_mode === "h3_director";
 }
 
 /** Match the connected backend end-frame route, rather than provider-only flags. */
@@ -50,20 +50,20 @@ export function endFrameSupport(model: VideoModel | undefined, audioSync = false
     return model.supports_last_frame ? "provider" : "none";
   }
   if (!model?.supports_last_frame) return "none";
-  if (usesSongAudio(model, audioSync)) return "other-mode";
-  return model.model_id === "alibaba/wan-3.0" && videoProvider(model, false) === "openrouter" ? "app" : "provider";
+  if (usesSongAudio(model, audioSync)) return model.supports_audio_end_frame ? "app" : "other-mode";
+  // Without a route contract an upstream flag alone cannot confirm a connected target.
+  return "provider";
 }
 
 /** The provider receiving the next generation, including mandatory audio routes. */
-export function videoProvider(model: VideoModel | undefined, audioSync = false): "fal" | "openrouter" | "heygen" {
+export function videoProvider(model: VideoModel | undefined, audioSync = false): "fal" | "openrouter" {
   const route = model?.routes?.find(item => item.mode === (usesSongAudio(model, audioSync) ? "audio" : "frame"));
   if (route) return route.provider;
-  if (model?.provider === "heygen") return "heygen";
   return usesSongAudio(model, audioSync) ? "fal" : model?.provider || "openrouter";
 }
 
-export function videoProviderLabel(provider: "fal" | "openrouter" | "heygen"): string {
-  return provider === "heygen" ? "HeyGen" : provider === "fal" ? "fal" : "OpenRouter";
+export function videoProviderLabel(provider: "fal" | "openrouter"): string {
+  return provider === "fal" ? "fal" : "OpenRouter";
 }
 
 /** Every connected route, even when the comparison is showing only one price. */
@@ -113,21 +113,22 @@ export function videoCapabilityRoutes(model: VideoModel): VideoCapabilities[] {
       restrictions: ["Separate character portraits are not sent in first-frame mode."],
     }));
     if (model.supports_reference_images) routes.push(makeRoute("character", {
-      characterReferences: true, imageReferences: true, maxReferenceImages: model.provider === "heygen" ? 9 : null,
+      characterReferences: true, imageReferences: true, maxReferenceImages: model.max_reference_images ?? null,
       referenceNote: "Sends active portraits of cast members named in the scene description or prompts. The scene still is not sent.",
       restrictions: ["Character references cannot be combined with first or target end frames.", "Turn off previous-scene chaining to use character references."],
     }));
   }
   if (model.supports_audio_input) {
     const firstFrame = audioUsesFirstFrame(model);
+    const lastFrame = firstFrame && endFrameSupport(model, true) === "app";
     routes.push(makeRoute("audio", {
-      firstFrame, characterReferences: !firstFrame, imageReferences: !firstFrame,
-      maxReferenceImages: firstFrame ? 0 : model.audio_input_mode === "wan_r2v" ? 10 : 9,
+      firstFrame, lastFrame, characterReferences: !firstFrame, imageReferences: !firstFrame,
+      maxReferenceImages: firstFrame ? 0 : model.max_reference_images ?? null,
       referenceNote: firstFrame
         ? "Sends one first frame and this scene's song segment. Character appearance comes from the first frame."
         : "Sends this scene's song segment, its scene image (or previous video's final frame), and named cast portraits as references.",
       restrictions: firstFrame
-        ? ["Separate character references and target end frames are not accepted in this audio mode."]
+        ? [lastFrame ? "Include all characters in the opening frame." : "Separate character references and target end frames are not accepted in this audio mode."]
         : ["Image references guide appearance and composition; they do not fix the first frame.", "The image limit includes the scene image and all named character portraits.", "Target end frames cannot be combined with audio references."],
     }));
   }

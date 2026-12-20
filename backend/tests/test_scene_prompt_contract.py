@@ -342,7 +342,7 @@ async def test_plan_rejects_incompatible_default_before_any_llm_call(test_engine
     plan = AsyncMock()
     monkeypatch.setattr(scene_planner, "plan_scene_batch", plan)
     with Session(test_engine) as db:
-        project = Project(name="Veo project", default_video_model="veo-3.1", default_video_resolution="720p")
+        project = Project(name="LTX project", default_video_model="ltx-2.5-pro", default_video_resolution="720p")
         db.add(project)
         db.commit()
         song = Song(project_id=project.id, title="Test", duration=30, status="ready")
@@ -382,11 +382,11 @@ async def test_explicitly_empty_planning_brief_clears_saved_direction(test_engin
 
 
 @pytest.mark.parametrize("model,audio,mode,expected_role", [
-    ("wan-3.0", False, "frame", "first_frame"),
-    ("wan-3.0", False, "character", "none"),
-    ("wan-3.0", True, "frame", "composition_reference"),
-    ("seedance-2.0", True, "frame", "composition_reference"),
-    ("wan-2.7", True, "frame", "first_frame"),
+    ("happywan", False, "frame", "first_frame"),
+    ("happywan", False, "character", "none"),
+    ("happywan", True, "frame", "composition_reference"),
+    ("seedance-2.6", False, "character", "none"),
+    ("h3-max-turbo", True, "frame", "first_frame"),
     ("ltx-2.5-fast", True, "frame", "first_frame"),
 ])
 def test_prompt_image_roles_follow_render_capability_route(model, audio, mode, expected_role):
@@ -412,7 +412,7 @@ async def test_expand_only_sends_scene_image_in_its_actual_render_role(
         db.commit()
         image = _frame(tmp_path, "source.png", b"scene image") if expected_label else "must-not-be-read.png"
         scene = Scene(project_id=project.id, order=1, audio_start=0, audio_end=15,
-                      video_model="wan-3.0", video_reference_mode=mode, audio_sync_enabled=audio,
+                      video_model="happywan", video_reference_mode=mode, audio_sync_enabled=audio,
                       description="Landscape", reference_image_path=image)
         db.add(scene)
         db.commit()
@@ -437,7 +437,7 @@ async def test_audio_reference_continuation_has_no_exact_opening_promise(test_en
         prev = Scene(project_id=project.id, order=1, audio_start=0, audio_end=15,
                      extracted_last_frame_path=_frame(tmp_path, "previous.png", b"previous final frame"))
         scene = Scene(project_id=project.id, order=2, audio_start=15, audio_end=30,
-                      video_model="wan-3.0", audio_sync_enabled=True, chain_from_prev=True)
+                      video_model="happywan", audio_sync_enabled=True, chain_from_prev=True)
         db.add_all([prev, scene])
         db.commit()
         await scene_routes.generate_continuation_prompt(scene.id, db=db)
@@ -456,7 +456,7 @@ async def test_character_only_mode_rejects_continuation_before_llm(test_engine, 
         db.add(project)
         db.commit()
         scene = Scene(project_id=project.id, order=2, audio_start=15, audio_end=30,
-                      video_model="wan-3.0", video_reference_mode="character")
+                      video_model="happywan", video_reference_mode="character")
         db.add(scene)
         db.commit()
         with pytest.raises(HTTPException) as error:

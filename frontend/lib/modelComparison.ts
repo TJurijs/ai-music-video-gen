@@ -1,4 +1,17 @@
-import type { VideoCapabilities } from "./types";
+import type { VideoCapabilities, VideoModel } from "./types";
+
+/** Recommends a mode only when browsing or picking a new model. A saved
+ * selection, filter, explicit mode or project default always takes priority. */
+export function suggestedRoute(model: VideoModel, routes: VideoCapabilities[], preferredMode?: string) {
+  const performance = model.category === "performance" && routes.find(r => r.audioRole === "drive");
+  return routes.find(r => r.mode === preferredMode) || performance || routes[0];
+}
+
+export function routeRole(model: VideoModel, route: VideoCapabilities) {
+  if (model.category === "performance" && !route.audioReference) return "Frame animation · song off";
+  if (route.audioRole === "reference") return "Song and image guidance";
+  return model.role;
+}
 
 export function comparisonResolution(route: VideoCapabilities, quality: string): string {
   return quality !== "all" ? route.resolutions.find(r => r.toLowerCase() === quality.toLowerCase()) ?? quality : route.resolutions.includes("720p") ? "720p" : route.resolutions[0];

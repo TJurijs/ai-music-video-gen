@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { imageEstimate, imageGuideError } from "@/lib/imageModels";
+import { ImageModelOptions } from "../../ModelOptions";
 import type { ModelsConfig, ReferenceImage, ReferenceImageGenerationRequest, ReferenceImageGuide, Scene } from "@/lib/types";
 
 const field = "w-full rounded-lg border border-white/15 bg-surface-2 px-2.5 py-2 text-xs text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50";
@@ -116,8 +117,7 @@ export default function GenerateReferenceImage({ scene, models, selectedId, disa
     <p className="text-[11px] leading-relaxed text-zinc-400">Generate a reference without replacing your scene still or saved portraits.</p>
     <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
       <label className="space-y-1 text-[11px] text-zinc-400"><span>Image model · OpenRouter</span><select aria-label="Reference image model" className={field} value={model} disabled={locked} onChange={event => setModel(event.target.value)}>
-        {!config && <option value={model} disabled>{model || "Saved model"} · unavailable</option>}
-        {Object.entries(models.image).filter(([key, item]) => item.available !== false || key === model).map(([key, item]) => <option key={key} value={key} disabled={item.available === false}>{item.name}</option>)}
+        <ImageModelOptions models={models} selected={model} />
       </select></label>
       <label className="space-y-1 text-[11px] text-zinc-400"><span>Shape</span><select aria-label="Reference image shape" className={field} value={shape} disabled={locked} onChange={event => setShape(event.target.value)}>{["1:1", "3:4", "4:3", "16:9", "9:16"].map(value => <option key={value}>{value}</option>)}</select></label>
     </div>

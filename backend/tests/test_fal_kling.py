@@ -16,12 +16,12 @@ from app.services.video_capabilities import video_capability_routes
 from app.services.pricing import video_cost
 from test_audio_video_workflows import make_scene
 
-KEYS = [f"kling-{family}-{tier}-fal" for family in ("v3", "o3") for tier in ("standard", "pro")]
+KEY = "kling-o3-pro-fal"
 
 
-@pytest.mark.parametrize("key", KEYS)
 @pytest.mark.asyncio
-async def test_catalog_combination_prices_and_payload(key, test_engine, monkeypatch):
+async def test_catalog_combination_prices_and_payload(test_engine, monkeypatch):
+    key = KEY
     from app import database
     from app.main import list_models
     monkeypatch.setattr(database, "engine", test_engine)
@@ -32,7 +32,7 @@ async def test_catalog_combination_prices_and_payload(key, test_engine, monkeypa
     views = [{"frontal_image_url": "front", "reference_image_urls": ["side"]}]
     payload = build_payload(config, "@Element1 enters", 8, "start", "end", views)
     assert payload == {"prompt": "@Element1 enters", "duration": "8", "start_image_url": "start", "end_image_url": "end", "elements": views, "generate_audio": False, "enable_safety_checker": True, "shot_type": "customize"}
-    assert video_cost(key, 60, config["resolutions"][0])[0] == (5.04 if "standard" in key else 6.72)
+    assert video_cost(key, 60, config["resolutions"][0])[0] == 6.72
     published = (await list_models())["video"][key]
     assert config["provider"] == published["provider"] == "fal"
     assert published["routes"] == [route]
@@ -53,7 +53,7 @@ def cast_views(db, scene, tmp_path):
 def test_elements_are_explicit_pinned_and_project_scoped(test_engine, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0])
+        scene = make_scene(db, tmp_path, KEY)
         assert resolve_elements(scene, db) == []  # named cast are not implicitly sent
         binding = cast_views(db, scene, tmp_path)
         resolved = resolve_elements(scene, db, [binding])
@@ -74,7 +74,7 @@ def test_elements_are_explicit_pinned_and_project_scoped(test_engine, tmp_path, 
 def test_scene_api_saves_views_and_rejects_invalid_without_mutation(test_engine, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0])
+        scene = make_scene(db, tmp_path, KEY)
         binding = cast_views(db, scene, tmp_path)
         result = update_scene(scene.id, SceneUpdate(kling_elements=[binding]), db)
         assert result["kling_elements"] == [binding]
@@ -96,7 +96,7 @@ async def test_submit_payload_and_resume_after_scene_settings_change(test_engine
     poll = AsyncMock(side_effect=gen.fal_client.RemoteJobPendingError("offline interruption"))
     monkeypatch.setattr(gen.fal_client, "poll", poll)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0])
+        scene = make_scene(db, tmp_path, KEY)
         binding = cast_views(db, scene, tmp_path)
         scene.kling_elements_json = json.dumps([binding]); db.add(scene); db.commit()
         report = gen.scene_generation_preflight(scene, db, phase="video")
@@ -119,7 +119,7 @@ async def test_submit_payload_and_resume_after_scene_settings_change(test_engine
         monkeypatch.setattr(gen, "_save_asset", save)
         await gen._run_pipeline(scene, db, test_engine, phase="video")
         assert submit.await_count == 1 and job.status == "completed"
-        assert captured[0]["model_used"] == KEYS[0]
+        assert captured[0]["model_used"] == KEY
         assert captured[0]["metadata"]["audio_reference_used"] is False
         assert captured[0]["metadata"]["elements"][0]["character_id"] == binding["character_id"]
 
@@ -132,7 +132,7 @@ async def test_invalid_views_block_before_still_upload_or_paid_submit(test_engin
     monkeypatch.setattr(gen.fal_client, "submit", submit)
     monkeypatch.setattr(gen, "_generate_image", image)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0])
+        scene = make_scene(db, tmp_path, KEY)
         scene.kling_elements_json = '[{"character_id":9999}]'
         with pytest.raises(RuntimeError):
             await gen._run_pipeline(scene, db, test_engine, phase="all", force=True)
@@ -148,7 +148,7 @@ async def test_lost_submission_response_never_causes_another_paid_post(test_engi
     submit = AsyncMock(side_effect=httpx.ReadTimeout("response lost"))
     monkeypatch.setattr(gen.fal_client, "submit", submit)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0])
+        scene = make_scene(db, tmp_path, KEY)
         with pytest.raises(httpx.ReadTimeout):
             await gen._run_pipeline(scene, db, test_engine, phase="video")
         report = gen.scene_generation_preflight(scene, db, phase="video")
@@ -160,9 +160,9 @@ async def test_lost_submission_response_never_causes_another_paid_post(test_engi
 
 def test_fractional_scene_is_not_silently_rounded(test_engine, tmp_path):
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0], duration=8.2)
+        scene = make_scene(db, tmp_path, KEY, duration=8.2)
         with pytest.raises(RuntimeError, match="whole-second"):
-            gen._kling_request_settings(scene, db, VIDEO_MODELS[KEYS[0]])
+            gen._kling_request_settings(scene, db, VIDEO_MODELS[KEY])
         assert scene.audio_end == 8.2
 
 
@@ -179,9 +179,9 @@ async def test_wrong_length_result_does_not_activate_or_overwrite_chain_anchor(t
     prepare = AsyncMock()
     monkeypatch.setattr(gen, "_prepare_generated_video", prepare)
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, KEYS[0])
+        scene = make_scene(db, tmp_path, KEY)
         scene.video_path = "original.mp4"; scene.extracted_last_frame_path = "original.jpg"
-        job = GenerationJob(project_id=scene.project_id, scene_id=scene.id, job_type="video", provider="fal", status="running", external_id="paid-job", result_url="https://media.invalid/video.mp4", request_json=json.dumps({"route": "kling-elements", "duration": 15, "model_key": KEYS[0]}))
+        job = GenerationJob(project_id=scene.project_id, scene_id=scene.id, job_type="video", provider="fal", status="running", external_id="paid-job", result_url="https://media.invalid/video.mp4", request_json=json.dumps({"route": "kling-elements", "duration": 15, "model_key": KEY}))
         db.add_all([job, scene]); db.commit()
         with pytest.raises(RuntimeError, match="active video was preserved"):
             await gen._resume_fal_video_job(scene, db, job)

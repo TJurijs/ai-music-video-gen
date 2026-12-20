@@ -106,7 +106,7 @@ def test_audio_preflight_rejects_quality_missing_from_fal_route(
     with Session(test_engine) as db:
         project, scene = _project_and_scene(
             db,
-            video_model="seedance-2.0-fast",
+            video_model="happywan",
             resolution="4K",
             audio_sync_enabled=True,
             reference_image_path=str(still),
@@ -123,10 +123,10 @@ def test_audio_preflight_rejects_quality_missing_from_fal_route(
 
     assert report["ready"] is False
     assert report["provider"] == "fal"
-    assert report["route"] == "seedance-r2v"
+    assert report["route"] == "wan-r2v-audio"
     assert report["estimated_video_cost"] == 0
     assert any("4K" in error and "480p" in error for error in report["errors"])
-    assert any("exact first/last-frame" in warning for warning in report["warnings"])
+    assert any("chooses the opening and closing frames" in warning for warning in report["warnings"])
 
 
 def test_preflight_rejects_model_that_cannot_render_exact_scene_length(
@@ -139,14 +139,14 @@ def test_preflight_rejects_model_that_cannot_render_exact_scene_length(
     with Session(test_engine) as db:
         _, scene = _project_and_scene(
             db,
-            audio_end=10,
-            video_model="veo-3.1",
+            audio_end=16,
+            video_model="grok-imagine-video-1.5-lite",
             reference_image_path=str(still),
         )
         report = scene_generation_preflight(scene, db, phase="video")
 
     assert report["ready"] is False
-    assert any("cannot render this 10s scene" in error for error in report["errors"])
+    assert any("cannot render this 16s scene" in error for error in report["errors"])
     assert not any("closest supported" in warning for warning in report["warnings"])
 
 

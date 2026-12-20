@@ -21,7 +21,7 @@ def shot(order):
 
 
 def setup(db):
-    project = Project(name="Variable plan", default_video_model="wan-3.0", default_video_resolution="720p")
+    project = Project(name="Variable plan", default_video_model="happywan", default_video_resolution="720p")
     db.add(project); db.commit()
     song = Song(project_id=project.id, title="Jazz", status="ready", duration=23.8, bpm=144,
                 lyrics="A phrase ends. A new verse begins.",
@@ -32,8 +32,8 @@ def setup(db):
 
 
 def request(project, song, **extra):
-    return GenerateBatchRequest(project_id=project.id, song_id=song.id, timing_mode="adaptive", video_model="kling-o3-standard-fal",
-                                resolution="720p", target_scene_duration=8, batch_size=2, plan_token="offline-run", **extra)
+    return GenerateBatchRequest(project_id=project.id, song_id=song.id, timing_mode="adaptive", video_model="kling-o3-pro-fal",
+                                resolution="1080p", target_scene_duration=8, batch_size=2, plan_token="offline-run", **extra)
 
 
 @pytest.mark.parametrize("outline", [
@@ -54,15 +54,15 @@ async def test_timing_outline_and_selected_model_persist_across_batches_without_
         project, song = setup(db)
         first = await generate_scene_batch(request(project, song, story_seed="No singing. Keep the courtyard fictional."), db)
         assert first["total_planned"] == 4 and first["next_start_index"] == 2
-        assert all(s.get("id") and s["video_model"] == "kling-o3-standard-fal" for s in first["batch_scenes"])
+        assert all(s.get("id") and s["video_model"] == "kling-o3-pro-fal" for s in first["batch_scenes"])
         saved_outline = json.loads(project.scene_timing_plan_json)
         assert saved_outline["outline"] == OUTLINE
         result = await generate_scene_batch(request(project, song, start_index=2), db)
         assert not result["has_more"] and result["scenes_so_far"] == 4
         scenes = db.exec(select(Scene).order_by(Scene.order)).all()
         assert [(s.audio_start, s.audio_end) for s in scenes] == [(0, 3), (3, 8), (8, 15), (15, 24)]
-        assert all(s.video_model == "kling-o3-standard-fal" and s.resolution == "720p" and not s.video_model_override for s in scenes)
-        assert project.default_video_model == "kling-o3-standard-fal" and project.scene_length_mode == "adaptive"
+        assert all(s.video_model == "kling-o3-pro-fal" and s.resolution == "1080p" and not s.video_model_override for s in scenes)
+        assert project.default_video_model == "kling-o3-pro-fal" and project.scene_length_mode == "adaptive"
         assert project.scene_plan_claim is None
         opening_prompt = chat.call_args_list[0].kwargs["messages"][1]["content"]
         assert '"bpm": 144' in opening_prompt and '"word": "ends."' in opening_prompt and '"label": "chorus"' in opening_prompt
@@ -93,7 +93,7 @@ async def test_invalid_replacement_preserves_prior_scenes_defaults_and_releases_
             await generate_scene_batch(request(project, song), db)
         assert error.value.status_code == 502
         assert db.get(Scene, old_id).video_prompt == "Original prompt"
-        assert project.default_video_model == "wan-3.0" and project.scene_plan_claim is None
+        assert project.default_video_model == "happywan" and project.scene_plan_claim is None
         assert not project.scene_timing_plan_json
         assert chat.await_count == 1
 
@@ -161,4 +161,4 @@ async def test_unconnected_audio_mode_is_blocked_before_planning(test_engine, mo
         with pytest.raises(HTTPException) as error:
             await generate_scene_batch(request(project, song, audio_sync_enabled=True), db)
         assert error.value.status_code == 400 and not chat.called
-        assert project.default_video_model == "wan-3.0" and project.scene_plan_claim is None
+        assert project.default_video_model == "happywan" and project.scene_plan_claim is None

@@ -7,10 +7,31 @@ const scene = (id: number, changes: Partial<Scene> = {}): Scene => ({
   video_model: "test", image_model: "test", resolution: "720p", status: "pending",
   align_to_beats: false, prompts_expanded: true, created_at: "", ...changes,
 });
-const models = { video: { test: { name: "Test", durations: [5], supports_reference_images: true } }, image: {}, llm: {} } as unknown as ModelsConfig;
+const models = { video: { test: { name: "Test", durations: [5], supports_reference_images: true } }, image: { test: {name: "Still"} }, llm: {} } as unknown as ModelsConfig;
 const project = (scenes: Scene[]): Project => ({ id: 1, name: "Test", aspect_ratio: "16:9", created_at: "", updated_at: "", scenes });
 
 describe("generation work selection", () => {
+  it("keeps past clips playable when the video model has retired", () => {
+    const clip = scene(1, { status: "done", video_model: "archived", video_url: "/archive.mp4" });
+    const p = project([clip]);
+    const view = generationView(p, models, []);
+    expect(view.complete[0].video_url).toBe("/archive.mp4");
+    expect(view.attention).toEqual([]);
+    expect(view.videos).toEqual([]);
+    expect(videoReadinessReason(clip, p, models)).toContain("retired");
+  });
+  it("only requests a replacement model for unfinished work that needs it", () => {
+    const p = project([
+      scene(1, { image_model: "archived" }),
+      scene(2, { image_model: "archived", reference_image_url: "/old.png" }),
+      scene(3, { video_model: "archived", reference_image_url: "/saved.png" }),
+      scene(4),
+    ]);
+    const view = generationView(p, models, []);
+    expect(view.attention.map(s => s.id)).toEqual([1, 3]);
+    expect(view.stills.map(s => s.id)).toEqual([4]);
+    expect(view.videos.map(s => s.id)).toEqual([2]);
+  });
   it("requests explicit regeneration for a completed scene even when its video URL is missing", () => {
     expect(singleGenerationForce(scene(1, { status: "done", video_url: undefined }), "video", false, false)).toBe(true);
     expect(singleGenerationForce(scene(1, { status: "done" }), "all", false, false)).toBe(true);
@@ -19,9 +40,9 @@ describe("generation work selection", () => {
     expect(singleGenerationForce(scene(1, { status: "done" }), "video", true, true)).toBe(false);
     expect(singleGenerationForce(scene(1), "image", true, true)).toBe(true);
   });
-  it("offers recovery for a HeyGen submission whose response was lost", () => {
+  it("offers recovery for a saved fal submission with its queue details", () => {
     const p = project([scene(1, { video_model: "removed", status: "error" })]);
-    const jobs = [{ id: 1, scene_id: 1, provider: "heygen", job_type: "video", status: "running", request_json: '{"payload":{},"idempotency_key":"saved"}' }] as GenerationJob[];
+    const jobs = [{ id: 1, scene_id: 1, provider: "fal", job_type: "video", status: "running", request_json: '{"submission":{"request_id":"saved"}}' }] as GenerationJob[];
     expect(generationView(p, models, jobs).videos.map(s => s.id)).toEqual([1]);
   });
 
@@ -69,7 +90,7 @@ describe("generation work selection", () => {
   });
 
   it("offers stills when frame-based audio overrides a saved character-reference preference", () => {
-    const audioModels = { ...models, video: { test: { ...models.video.test, supports_audio_input: true, audio_input_mode: "wan_i2v" as const } } };
+    const audioModels = { ...models, video: { test: { ...models.video.test, supports_audio_input: true, audio_input_mode: "h3_turbo" as const } } };
     const p = project([scene(1, { video_reference_mode: "character", audio_sync_enabled: true })]);
     expect(generationView(p, audioModels, []).stills).toHaveLength(1);
   });
@@ -105,21 +126,21 @@ describe("audio-driven scene readiness", () => {
   const audioModels = {
     ...models,
     video: {
-      wan: {
-        ...models.video.test, name: "Wan 2.7", durations: [5, 10], audio_durations: [5, 10, 15],
+      frameModel: {
+        ...models.video.test, name: "Frame example", durations: [5, 10], audio_durations: [5, 10, 15],
         resolutions: ["720p", "1080p"], audio_resolutions: ["720p", "1080p"],
-        aspects: ["16:9", "9:16"], supports_audio_input: true, audio_input_mode: "wan_i2v" as const,
+        aspects: ["16:9", "9:16"], supports_audio_input: true, audio_input_mode: "ltx_a2v" as const,
       },
       ltx: {
         ...models.video.test, name: "LTX 2.5 Fast", durations: [5, 10, 15, 20],
         resolutions: ["1080p"], aspects: ["16:9", "9:16"], requires_audio_input: true,
         supports_audio_input: true, supports_reference_images: false, audio_input_mode: "ltx_a2v" as const,
       },
-      seedance: {
-        ...models.video.test, supports_audio_input: true, audio_input_mode: "seedance_r2v" as const,
+      guides: {
+        ...models.video.test, supports_audio_input: true, audio_input_mode: "wan_r2v" as const,
       },
-      wan3: {
-        ...models.video.test, name: "Wan 3.0", durations: [5, 15, 30], audio_durations: [5, 15],
+      referenceModel: {
+        ...models.video.test, name: "Reference example", durations: [5, 15, 30], audio_durations: [5, 15],
         resolutions: ["480p", "720p", "1080p"], aspects: ["16:9", "9:16"],
         supports_audio_input: true, audio_input_mode: "wan_r2v" as const,
       },
@@ -131,15 +152,15 @@ describe("audio-driven scene readiness", () => {
     characters: [{ id: 1, project_id: 1, name: "Al", description: "", reference_image_url: "/al.jpg", created_at: "" }],
   });
 
-  it("accepts a 15-second Wan scene only when its audio route is active", () => {
-    const s = scene(1, { video_model: "wan", audio_end: 15, reference_image_url: "/first.jpg" });
+  it("accepts a 15-second scene only when its audio route is active", () => {
+    const s = scene(1, { video_model: "frameModel", audio_end: 15, reference_image_url: "/first.jpg" });
     const p = withSong([s]);
     expect(videoReadinessReason(s, p, audioModels)).toContain("cannot render 15s");
     expect(videoReadinessReason({ ...s, audio_sync_enabled: true }, p, audioModels)).toBeNull();
   });
 
-  it("allows Wan 3 song input with portraits while enforcing its shorter audio limit", () => {
-    const s = scene(1, { video_model: "wan3", audio_end: 15, description: "Al sings", audio_sync_enabled: true });
+  it("allows song input with portraits while enforcing its shorter audio limit", () => {
+    const s = scene(1, { video_model: "referenceModel", audio_end: 15, description: "Al sings", audio_sync_enabled: true });
     expect(videoReadinessReason(s, withSong([s]), audioModels)).toBeNull();
     expect(videoReadinessReason(s, project([s]), audioModels)).toContain("Add a song file");
     const longer = { ...s, audio_end: 30, reference_image_url: "/scene.jpg" };
@@ -148,7 +169,7 @@ describe("audio-driven scene readiness", () => {
   });
 
   it("omits a still for portrait-guided audio but requires a linked ending when explicitly selected", () => {
-    const s = scene(2, { video_model: "wan3", description: "Al sings", audio_sync_enabled: true });
+    const s = scene(2, { video_model: "referenceModel", description: "Al sings", audio_sync_enabled: true });
     const p = withSong([s]);
     expect(generationView(p, audioModels, []).stills).toHaveLength(0);
     expect(videoReadinessReason({...s,chain_from_prev:true},p,audioModels)).toContain("Generate scene #1 first");
@@ -167,8 +188,8 @@ describe("audio-driven scene readiness", () => {
     expect(videoReadinessReason(s, p, audioModels)).toContain("Generate and review the first frame");
     expect(generationView(p, audioModels, []).stills.map((item) => item.id)).toEqual([1]);
     expect(generationView(p, audioModels, []).videos).toHaveLength(0);
-    const seedanceScene = { ...s, video_model: "seedance", audio_sync_enabled: true };
-    expect(videoReadinessReason(seedanceScene, withSong([seedanceScene]), audioModels)).toBeNull();
+    const referenceScene = { ...s, video_model: "guides", audio_sync_enabled: true };
+    expect(videoReadinessReason(referenceScene, withSong([referenceScene]), audioModels)).toBeNull();
   });
 
   it("requires the previous rendered final frame for chained LTX scenes", () => {

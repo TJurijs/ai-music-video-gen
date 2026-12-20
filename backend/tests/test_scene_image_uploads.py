@@ -23,7 +23,7 @@ def image_file(filename="input.png", content=None):
     return UploadFile(filename=filename, file=BytesIO(content))
 
 
-def setup_scene(db, tmp_path, *, model="wan-3.0"):
+def setup_scene(db, tmp_path, *, model="happywan"):
     project = Project(name="Uploads")
     db.add(project); db.flush()
     still = tmp_path / "previous.png"
@@ -127,7 +127,7 @@ async def test_upload_end_frame_pins_new_file_preserves_original_and_never_adds_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("patch", [{"video_model": "kling-v3.0-pro"}, {"audio_sync_enabled": True}, {"video_reference_mode": "character"}])
+@pytest.mark.parametrize("patch", [{"video_model": "grok-imagine-video-1.5-lite"}, {"audio_sync_enabled": True}, {"video_reference_mode": "character"}])
 async def test_end_frame_upload_rejects_incompatible_route_without_replacing_target(test_engine, tmp_path, monkeypatch, patch):
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
     with Session(test_engine) as db:

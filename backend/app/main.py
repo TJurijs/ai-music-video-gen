@@ -263,6 +263,10 @@ def _reset_zombie_scenes():
     from app.services.generation_service import _job_snapshot
 
     transient = {"generating_image", "generating_video"}
+    retired_video_notice = (
+        "This video provider has been retired. Check its history for the previous "
+        "result before choosing a new model."
+    )
     with Session(_engine) as db:
         for project in db.exec(select(Project).where(Project.scene_plan_claim.isnot(None))).all():
             project.scene_plan_claim = None
@@ -280,12 +284,15 @@ def _reset_zombie_scenes():
                     GenerationJob.job_type == "video",
                     GenerationJob.status == "running",
                     or_(GenerationJob.external_id.isnot(None), and_(
-                        GenerationJob.provider.in_(["heygen", "fal"]), GenerationJob.request_json.isnot(None),
+                        GenerationJob.provider != "openrouter", GenerationJob.request_json.isnot(None),
                     )),
                 )
                 .order_by(GenerationJob.id.desc())
             ).first()
-            if remote_job and _job_snapshot(remote_job).get("route") == "h3-director-audio":
+            if remote_job and remote_job.provider not in ("openrouter", "fal"):
+                s.status = "error"
+                s.error_message = retired_video_notice
+            elif remote_job and _job_snapshot(remote_job).get("route") == "h3-director-audio":
                 s.status = "error"
                 s.error_message = "Backend restarted during the live Director recording. The session may have been billed."
             elif remote_job:
@@ -335,20 +342,19 @@ def _reset_zombie_scenes():
             director_recording = job.provider == "fal" and _job_snapshot(job).get("route") == "h3-director-audio"
             resumable_remote = bool(
                 not director_recording
-                and (job.external_id or (job.provider in ("heygen", "fal") and job.request_json))
+                and (job.external_id or (job.provider == "fal" and job.request_json))
                 and job.status == "running"
-                and (
-                    (
-                        job.job_type == "video"
-                        and job.provider in ("openrouter", "fal", "heygen")
-                    )
-                    or (job.job_type == "music" and job.provider == "suno")
-                )
+                and job.job_type == "video"
+                and job.provider in ("openrouter", "fal")
             )
             if resumable_remote:
                 continue
             job.status = "failed"
             job.error = "Backend restarted before this local task completed. Please retry."
+            if job.job_type == "music":
+                job.error = "This legacy music task can no longer resume. Check the original provider for the result."
+            if job.job_type == "video" and job.provider not in ("openrouter", "fal"):
+                job.error = retired_video_notice
             if director_recording:
                 job.error = "Backend restarted during the live Director recording. The session may have been billed."
             if job.job_type == "image" and job.request_json and '"reference-image"' in job.request_json:
@@ -362,21 +368,13 @@ def _reset_zombie_scenes():
                 Song.status.in_(["pending", "generating", "analyzing"])
             )
         ).all()
-        from app.routers.songs import _find_recoverable_music_job
         for song in interrupted_songs:
             song.status = "error"
-            recoverable_music = _find_recoverable_music_job(db, song)
-            if recoverable_music and recoverable_music.status == "running":
-                song.error_message = (
-                    "Backend restarted while Suno task "
-                    f"{recoverable_music.external_id} was active. Use Retry to "
-                    "resume it without another paid submission."
-                )
-            else:
-                song.error_message = (
-                    "Backend restarted during song generation or analysis. "
-                    "Please retry."
-                )
+            song.error_message = (
+                "Backend restarted during audio analysis. Retry analysis."
+                if song.file_path and os.path.isfile(song.file_path)
+                else "Audio file unavailable. Remove this song and upload a saved copy."
+            )
             db.add(song)
 
         interrupted_characters = db.exec(
@@ -607,7 +605,7 @@ async def health():
 async def list_models():
     from sqlmodel import Session
     from app.database import engine
-    from app.config import VIDEO_MODELS, IMAGE_MODELS, LLM_MODELS, MODEL_CATALOG_VERIFIED_AT, heygen_prices
+    from app.config import VIDEO_MODELS, IMAGE_MODELS, LLM_MODELS, MODEL_CATALOG_VERIFIED_AT
     from app.services.model_inventory import build_video_inventory
     from app.services.video_capabilities import video_capability_routes
     with Session(engine) as db:
@@ -620,8 +618,6 @@ async def list_models():
         for key, config in VIDEO_MODELS.items()
         if config.get("available", True) and not config.get("standard_unavailable_reason")
     }
-    if "heygen-video-1" in video_models:
-        video_models["heygen-video-1"].update(heygen_prices())
     return {
         "verified_at": MODEL_CATALOG_VERIFIED_AT,
         "video": video_models,
@@ -636,6 +632,5 @@ async def provider_keys():
     """Presence only: never return key values, prefixes, or authentication claims."""
     return {
         "openrouter": bool(settings.openrouter_api_key.strip()),
-        "heygen": bool(settings.heygen_api_key.strip()),
         "fal": bool(settings.fal_api_key.strip()),
     }

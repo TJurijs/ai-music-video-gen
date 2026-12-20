@@ -70,19 +70,37 @@ async def test_image_api_sends_exact_tier_aspect_and_ordered_references(offline,
 
 
 @pytest.mark.asyncio
-async def test_chat_prompt_and_square_setting_agree_and_never_automatically_resubmit(offline):
-    requests, provider = offline
-    provider["choices"] = [{"message": {"content": "Text only"}}]
-    with pytest.raises(openrouter.ImageGenerationError) as error:
-        await openrouter.generate_image("Square portrait", "gemini-3-pro-image", aspect_ratio="1:1")
-    assert len(requests) == 1
-    endpoint, payload = requests[0]
-    assert endpoint == "/api/v1/chat/completions"
-    assert payload["image_config"]["aspect_ratio"] == "1:1"
-    assert "do not output a square" not in payload["messages"][0]["content"]
-    assert error.value.cost_usd == .027
-    assert "text only" in str(error.value)
-    assert "filter" not in str(error.value)
+async def test_removed_models_cannot_trigger_requests_or_fall_back_to_defaults(offline):
+    requests, _ = offline
+    for model in ("gemini-3-pro-image", "gemini-3.1-flash-image", "seedream-5.5", "gpt-image-1", ""):
+        with pytest.raises(ValueError, match="unavailable"):
+            await openrouter.generate_image("Square portrait", model, aspect_ratio="1:1")
+    for model in ("google/gemini-3-flash-preview", "gemini-4-neon", "unknown", ""):
+        with pytest.raises(ValueError, match="unavailable"):
+            await openrouter.chat([], model=model)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_retired_image_model_keeps_the_saved_still_usable_for_video(test_engine, tmp_path, offline):
+    requests, _ = offline
+    with Session(test_engine) as db:
+        scene = make_scene(db, tmp_path, "happywan")
+        scene.image_model = "gemini-3.1-flash-image"
+        project = db.get(Project, scene.project_id)
+        project.default_image_model = scene.image_model
+        db.add_all([scene, project])
+        db.commit()
+        stored = projects.get_project(project.id, db)["scenes"][0]
+        assert stored["image_model"] == "gemini-3.1-flash-image"
+        assert stored["reference_image_url"].endswith("/storage/still.jpg")
+        video = generation.scene_generation_preflight(scene, db, phase="video")
+        assert video["ready"] and not video["will_generate_image"]
+        assert not generation.scene_generation_preflight(scene, db, phase="image")["ready"]
+        with pytest.raises(RuntimeError, match="unavailable"):
+            await generation._generate_image(scene, db)
+        assert not requests and not db.exec(select(GenerationJob)).all()
+        assert Path(scene.reference_image_path).read_bytes() == b"planned frame"
 
 
 @pytest.mark.parametrize("status,expected", [(402, "balance"), (413, "smaller"), (429, "rate limited")])
@@ -99,7 +117,7 @@ async def test_failed_portrait_keeps_billing_and_existing_portrait(test_engine, 
     provider.update(data=[], usage={"cost": .012})
     monkeypatch.setattr(projects, "engine", test_engine)
     with Session(test_engine) as db:
-        make_scene(db, tmp_path, "wan-3.0")
+        make_scene(db, tmp_path, "happywan")
         char = db.exec(select(Character)).one()
         old_image = char.reference_image_path
         await projects._generate_portrait_bg(char.id, "nano-banana-3")
@@ -115,10 +133,10 @@ async def test_missing_oversized_count_and_small_crop_never_sent(tmp_path, offli
     requests, _ = offline
     path = tmp_path / "guide.png"
     with pytest.raises(ValueError, match="missing"):
-        await openrouter.generate_image("One shot", "seedream-5.5", [str(path)])
+        await openrouter.generate_image("One shot", "flux-3.1-image", [str(path)])
     path.write_bytes(png_bytes())
     with pytest.raises(ValueError, match="up to 10"):
-        await openrouter.generate_image("One shot", "seedream-5.5", [str(path)] * 11)
+        await openrouter.generate_image("One shot", "flux-3.1-image", [str(path)] * 11)
     with pytest.raises(ValueError, match="256 px"):
         await openrouter.generate_image("One shot", "flux-3.1-image", [str(path)])
     assert not requests
@@ -128,27 +146,27 @@ async def test_missing_oversized_count_and_small_crop_never_sent(tmp_path, offli
 async def test_scene_preflight_counts_cast_and_attachments_together(test_engine, tmp_path, offline):
     requests, _ = offline
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
-        for i in range(3):
+        scene = make_scene(db, tmp_path, "happywan")
+        for i in range(10):
             attach(db, scene, tmp_path, label=f"Place {i}", usage="image")
-        scene.image_model = "gemini-flash-image"
+        scene.image_model = "flux-3.1-image"
         report = generation.scene_generation_preflight(scene, db, phase="image")
-        assert not report["ready"] and "You have 4" in " ".join(report["errors"])
-        with pytest.raises(ValueError, match="up to 3"):
+        assert not report["ready"] and "You have 11" in " ".join(report["errors"])
+        with pytest.raises(ValueError, match="up to 10"):
             await generation._generate_image(scene, db)
         assert not requests and not db.exec(select(GenerationJob)).all()
-        scene.image_model = "seedream-5.5"
+        scene.image_model = "nano-banana-3"
         report = generation.scene_generation_preflight(scene, db, phase="image")
         assert report["ready"] and report["route"] == "openrouter-images"
-        assert report["estimated_cost"] == .052
+        assert report["estimated_cost"] == .04
         await generation._generate_image(scene, db)
         db.refresh(scene)
         assert Path(scene.reference_image_path).suffix == ".png"
         job = db.exec(select(GenerationJob)).one()
         assert job.cost_usd == .027 and job.status == "completed"
-        assert len(requests[0][1]["input_references"]) == 4
+        assert len(requests[0][1]["input_references"]) == 11
         assert pricing.image_cost("flux-3.1-image", 4)[0] == .0225
-        assert pricing.image_cost("grok-imagine-image-2.0", 4)[0] == .10
+        assert pricing.image_cost("nano-banana-3", 11)[0] == .04
 
 
 @pytest.mark.asyncio
@@ -156,7 +174,7 @@ async def test_missing_direct_output_retains_billed_usage_and_active_still(test_
     requests, provider = offline
     provider.update(data=[{"b64_json": "??"}], usage={"cost": 0.038})
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         scene.image_model = "nano-banana-3"
         old = scene.reference_image_path
         with pytest.raises(openrouter.ImageGenerationError, match="no usable image"):
@@ -170,21 +188,21 @@ async def test_missing_direct_output_retains_billed_usage_and_active_still(test_
 async def test_reference_model_limit_rejects_before_pinning_and_billing(test_engine, tmp_path, offline):
     requests, _ = offline
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         req = reference_generation.ReferenceGenerationRequest(
-            request_id=uuid4(), image_model="grok-imagine-image-2.0", prompt="One place",
-            guides=[reference_generation.ReferenceGuide(reference_id=i) for i in range(1, 7)],
+            request_id=uuid4(), image_model="flux-3.1-image", prompt="One place",
+            guides=[reference_generation.ReferenceGuide(reference_id=i) for i in range(1, 12)],
         )
         with pytest.raises(HTTPException) as error:
             await reference_generation.generate_reference_image(scene.id, req, BackgroundTasks(), db)
-        assert "up to 5" in error.value.detail
+        assert "up to 10" in error.value.detail
         assert not requests and not db.exec(select(GenerationJob)).all()
 
 
 @pytest.mark.asyncio
 async def test_portrait_inherits_project_model_and_rejects_retired_id(test_engine, tmp_path):
     with Session(test_engine) as db:
-        scene = make_scene(db, tmp_path, "wan-3.0")
+        scene = make_scene(db, tmp_path, "happywan")
         project = db.get(Project, scene.project_id)
         project.default_image_model = "nano-banana-3"
         char = db.exec(select(Character)).one()

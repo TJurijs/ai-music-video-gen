@@ -32,7 +32,7 @@ async def test_chained_wan_sends_both_anchors_and_records_recoverable_contract(t
         Path(destination).write_bytes(b"lossless-last-pixels")
     monkeypatch.setattr(generation, "extract_anchor", final_anchor)
     with Session(test_engine) as db:
-        scene = _scene_with_portraits(db, tmp_path, "wan-3.0", "1080p", chained=True)
+        scene = _scene_with_portraits(db, tmp_path, "happywan", "1080p", chained=True)
         scene.target_end_frame_path = target_file(tmp_path)
         scene.target_end_frame_source_scene_id = 999
         db.add(scene)
@@ -55,11 +55,11 @@ async def test_chained_wan_sends_both_anchors_and_records_recoverable_contract(t
 @pytest.mark.parametrize("changes,reason", [
     ({"audio_sync_enabled": True}, "Audio reference off"),
     ({"video_reference_mode": "character"}, "frame mode"),
-    ({"video_model": "kling-v3.0-pro"}, "Wan 3.0"),
+    ({"video_model": "grok-imagine-video-1.5-lite"}, "end-frame target"),
 ])
 def test_target_blocks_incompatible_mode_before_submission(test_engine, tmp_path, submitted_payloads, changes, reason):
     with Session(test_engine) as db:
-        scene = _scene_with_portraits(db, tmp_path, "wan-3.0", "1080p")
+        scene = _scene_with_portraits(db, tmp_path, "happywan", "1080p")
         scene.target_end_frame_path = target_file(tmp_path)
         db.add(scene)
         db.commit()
@@ -91,7 +91,7 @@ def test_end_target_pins_source_pixels_and_can_be_removed(test_engine, tmp_path,
         project, foreign = Project(name="Closing shot"), Project(name="Other project")
         db.add_all([project, foreign]); db.commit()
         source = Scene(project_id=project.id, order=1, audio_start=0, audio_end=15, video_path=str(source_video), status="done")
-        target = Scene(project_id=project.id, order=11, audio_start=150, audio_end=165, video_model="wan-3.0")
+        target = Scene(project_id=project.id, order=11, audio_start=150, audio_end=165, video_model="happywan")
         other = Scene(project_id=foreign.id, order=1, audio_start=0, audio_end=15, video_path=str(source_video))
         db.add_all([source, target, other]); db.commit()
         with pytest.raises(HTTPException) as failure:

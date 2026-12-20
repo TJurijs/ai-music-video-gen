@@ -7,9 +7,7 @@ Unknown reference limits are deliberately null, never an unlimited claim.
 from app.config import FAL_FRAME_AUDIO_ROUTES, video_durations, video_uses_audio_input
 
 
-SEEDANCE_REFERENCE_LIMIT = 9
-WAN_REFERENCE_LIMIT = 10
-HEYGEN_REFERENCE_LIMIT = 9
+WAN_REFERENCE_LIMIT = 50
 
 
 def supports_end_frame_target(config: dict, *, audio: bool = False) -> bool:
@@ -59,7 +57,7 @@ def video_capability_routes(config: dict) -> list[dict]:
     def route(mode: str, **inputs) -> dict:
         audio = mode == "audio"
         return {
-            "provider": ("heygen" if provider == "heygen" else "fal") if audio else provider,
+            "provider": "fal" if audio else provider,
             "mode": mode,
             "firstFrame": False,
             "lastFrame": False,
@@ -69,7 +67,7 @@ def video_capability_routes(config: dict) -> list[dict]:
             "audioReference": audio,
             # A song excerpt can be target audio or a softer reference.
             # No connected route receives a separate voice identity or preset.
-            "audioRole": ("drive" if config.get("audio_input_mode") in {"wan_i2v", "ltx_a2v", "h3_max", "h3_director", "h3_turbo", "h3_lip_sync"}
+            "audioRole": ("drive" if config.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES
                           else "reference") if audio else "none",
             "voiceReference": False,
             # The application sends one scene-sized slice, even where the
@@ -94,7 +92,7 @@ def video_capability_routes(config: dict) -> list[dict]:
                    else " Add a closing still to guide the ending." if end_frame else ""),
         ))
         if config.get("supports_reference_images"):
-            limit = HEYGEN_REFERENCE_LIMIT if provider == "heygen" else config.get("max_reference_images")
+            limit = config.get("max_reference_images")
             restrictions = ["Turn off chaining and remove any last-frame target. This mode leaves the opening composition to the model."]
             if limit is None:
                 restrictions.append("The reference image limit is not verified for this OpenRouter route.")
@@ -130,12 +128,7 @@ def video_capability_routes(config: dict) -> list[dict]:
                 + (" Add an optional last-frame target." if end_frame else ""),
             ))
         else:
-            if provider == "heygen":
-                limit = HEYGEN_REFERENCE_LIMIT
-            elif config.get("audio_input_mode") == "wan_r2v":
-                limit = config.get("max_reference_images", WAN_REFERENCE_LIMIT)
-            else:
-                limit = SEEDANCE_REFERENCE_LIMIT
+            limit = config.get("max_reference_images", WAN_REFERENCE_LIMIT)
             routes.append(route(
                 "audio", characterReferences=True, imageReferences=True, maxReferenceImages=limit,
                 restrictions=["The image limit includes the scene still, named cast portraits and attached images.",

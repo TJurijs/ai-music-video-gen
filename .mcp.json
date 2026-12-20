@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "music-video-studio": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["studio.py", "mcp"]
+    }
+  }
+}

@@ -1,6 +1,85 @@
-# Model catalog review — 2026-09-25
+# Studio model guide
 
-For current video inputs, modes and provider changes, see the [18 December 2026 video review](VIDEO_MODELS_2026_12.md). The sections below document earlier versions.
+The studio offers **9 video models, 3 still-image models and 3 assistants**.
+The [December provider review](VIDEO_MODELS_2026_12.md) describes the earlier catalog.
+A provider can offer additional modes outside the studio.
+
+## Choosing a video model
+
+For ordinary motion, start with **HappyWan**. If the audience can see the words
+being sung, start with **H3 Max Turbo**. Use **Kling O3 Pro** when someone
+enters after the opening frame and their portrait needs to guide their appearance.
+
+These prices are estimated USD for **one 8-second shot** at the listed resolution,
+before a new opening still. Each model links to its provider. “Last” means an
+optional end target. “Refs” means separate character or location images sent to
+the video model. A portrait used to create the opening still works with any model.
+
+| Model | Intended use | Seconds | Opening and ending | Refs | Song input | Example price |
+|---|---|---|---|---|---|---|
+| [Grok Imagine 1.5 Lite](https://openrouter.ai/x-ai/grok-imagine-video-1.5-lite) | Cheap motion tests | 1–15 | First only | No | Off | $0.25 at 720p including one input image |
+| [HappyWan](https://openrouter.ai/alibaba/happywan) | Everyday scenes and longer takes | 2–45 | First + last **or** refs | Up to 50 | [Guidance with refs](https://fal.ai/models/alibaba/happy-wan/reference-to-video/api) | $0.80 at 720p |
+| [Kling O3 Pro](https://fal.ai/models/fal-ai/kling-video/o3/pro/reference-to-video/api) | Entrances and continuity | 3–15 | First + last **with** refs | Up to 4, including up to 3 Elements | Off | $0.90 at 1080p |
+| [Kling 4](https://fal.ai/models/kling/v4/image-to-video/api) | Camera moves and acting | 3–30 | First + last | No | Off | $1.26 at 720p |
+| [Seedance 2.6](https://openrouter.ai/bytedance/seedance-2.6) | Premium compositions through 4K | 4–30 | First + last **or** refs | Separate mode | Off | ~$2.02 at 720p, 16:9 |
+| [H3 Max Turbo](https://fal.ai/models/minimax/h3-max-turbo/image-to-video/api) | Singing with an ending target | 2–15 | First + last | No | Target | $0.32 at 768p or $0.64 at refined 1080p |
+| [LTX 2.5 Fast](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/fast/api) | Sung phrases and gestures | 2–20 | First only | No | Target | $1.04 at 1080p |
+| [LTX 2.5 Pro](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/pro/api) | Short vocal exchanges | 2–10 | First only with song | No | Target | $1.36 at 1080p |
+| [H3 Max Director](https://fal.ai/models/minimax/h3-max/director/api) | Extended performances | 5–900 | First + last | No | Target | $4.80 minimum at 768p, even for 8 seconds |
+
+- **Song input off** keeps the original song in the edit. The model animates
+  the shot without hearing it. [LTX Pro frame mode](https://fal.ai/models/lightricks/ltx-2.5/image-to-video/pro/api)
+  accepts a closing still at 6, 8 or 10 seconds when song input is off.
+- **Song guidance** lets HappyWan use the song with portraits or locations.
+  The scene still counts toward the 50-image limit. Framing and vocal timing can vary.
+- **Target audio** sends the song excerpt for the performance. Test a short
+  handoff before a duet. No connected mode accepts a separate voice identity.
+  Director bills at least 60 seconds per session.
+- **First + last + separate portraits + target song** is unavailable as a
+  single mode. For singing, compose the people in the still and use Turbo.
+  For an instrumental entrance, use O3 with a separate portrait.
+- The [OpenRouter video catalog](https://openrouter.ai/api/v1/videos/models)
+  supplies rates for the three OpenRouter choices. Seedance pricing depends
+  on dimensions and frame rate. Studio estimates assume 16:9 at 24 fps.
+
+## Stills and portraits
+
+| Model | Use | Maximum references | Studio estimate |
+|---|---|---|---|
+| [FLUX 3.1 Image](https://openrouter.ai/black-forest-labs/flux-3-1-image) | Low-cost drafts with multiple guides | 10 | $0.0225 at 1K, references included |
+| [Nano Banana 3](https://openrouter.ai/google/gemini-nano-banana-3) | Default for the same people and settings across shots | 14 | ~$0.04 at 1K |
+| [GPT Image 2.6 Sunburst](https://openrouter.ai/openai/gpt-image-2.6-sunburst) | Precise edits or text in the picture | 16 | ~$0.04 at medium quality |
+
+The last two use token billing. Actual cost depends on inputs and outputs.
+See the [OpenRouter image catalog](https://openrouter.ai/api/v1/images/models).
+
+## Planning and writing
+
+The planning assistant is shared across writing tools for each plan on this
+device. All three accept images and structured output. Prices are USD per
+million input / output tokens from the [OpenRouter model catalog](https://openrouter.ai/api/v1/models).
+
+| Assistant | Use | Input / output |
+|---|---|---|
+| [Gemini 3.5 Flash Lite](https://openrouter.ai/google/gemini-3.5-flash-lite) | Default for drafts and quick revisions | $0.30 / $2.50 |
+| [Gemini 3.8 Flash](https://openrouter.ai/google/gemini-3.8-flash) | Scene plans and prompt development | $0.825 / $4.125 |
+| [Gemini Helium](https://openrouter.ai/google/gemini-helium) | More complex story and continuity checks | $1.50 / $7.50 |
+
+## Existing projects
+
+A retired model label refers to a saved choice. Existing images, takes, song
+timing, exports and recorded costs stay in the project. To produce a new
+take, choose a current model in **Settings & inputs**, or update the plan's
+**Defaults**. Applying defaults to all scenes requires confirmation.
+A retired still model does not prevent animating an existing still with a
+current video model. Resuming a previously submitted job uses the original
+provider handle.
+
+---
+
+## Historical notes from earlier catalog reviews
+
+The following sections describe previous releases only.
 
 ## fal Kling routes — 20 October 2026
 
@@ -47,11 +126,11 @@ older statement below that only Wan 3.0 connects end targets.
 
 Only **Wan 3.0 / OpenRouter / frame mode** currently connects target end frames in the application. A first frame and optional end target cannot be combined with character-reference mode or song-reference mode. Targets guide generation; they do not guarantee a pixel-perfect rendered ending. This supersedes the older September end-frame notes below.
 
-Known total image-reference limits: Seedance fal song mode **9**, Wan 3 fal song mode **10**, and HeyGen reference modes **9**. Song mode includes the scene image within that total. The application sends **one song segment**, regardless of larger upstream audio-file limits. Wan 2.7 and LTX song modes send **one first frame** and no separate portraits. Standard OpenRouter portrait-count limits are **unverified**: the public catalog does not publish them, so the UI must not claim an unlimited count. Seedance overflow now stops before paid work instead of silently discarding excess portraits.
+Seedance fal song mode accepts up to **9** reference images and Wan 3 fal song mode accepts up to **10**. Song mode includes the scene image within that total. The application sends **one song segment**, regardless of larger upstream audio-file limits. Wan 2.7 and LTX song modes send **one first frame** and no separate portraits. Standard OpenRouter portrait-count limits are **unverified**: the public catalog does not publish them, so the UI must not claim an unlimited count. Seedance overflow now stops before paid work instead of silently discarding excess portraits.
 
 Read-only schema checks found that Seedance 2.0 and 2.0 Fast on fal support `21:9, 16:9, 4:3, 1:1, 3:4, 9:16`, but not OpenRouter's `9:21`. Their `audio_aspects` now reflect that distinction. Unsupported audio-mode quality and aspect selections require an explicit correction before generation.
 
-Sources checked without generation: [OpenRouter public catalog](https://openrouter.ai/api/v1/videos/models), [Seedance 2.0 fal schema](https://fal.ai/models/bytedance/seedance-2.0/reference-to-video/api), [Seedance 2.0 Fast fal schema](https://fal.ai/models/bytedance/seedance-2.0/fast/reference-to-video/api), [Wan 3.0 fal schema](https://fal.ai/models/alibaba/wan-3.0/reference-to-video/api). HeyGen's nine-image cap is the existing app-enforced limit. No new claim about live rendering quality is made.
+Sources checked without generation: [OpenRouter public catalog](https://openrouter.ai/api/v1/videos/models), [Seedance 2.0 fal schema](https://fal.ai/models/bytedance/seedance-2.0/reference-to-video/api), [Seedance 2.0 Fast fal schema](https://fal.ai/models/bytedance/seedance-2.0/fast/reference-to-video/api), [Wan 3.0 fal schema](https://fal.ai/models/alibaba/wan-3.0/reference-to-video/api). No new claim about live rendering quality is made.
 
 ## Wan 3 audio-reference connection — 25 September 2026
 

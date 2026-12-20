@@ -20,7 +20,7 @@ formal database migrations, while preserving the current UI and API workflow.
 
 - Scene, portrait, song, and assembly starts now use database-backed claims or
   uniqueness rules to reject duplicate starts.
-- OpenRouter, fal, and Suno external task identifiers are persisted. Retrying
+- OpenRouter and fal external task identifiers are persisted. Retrying
   after a backend restart resumes a recoverable provider job instead of
   submitting and charging again.
 - fal cancellation keeps the remote handle unless provider cancellation is
@@ -106,7 +106,7 @@ Next.js UI
     |
 FastAPI command/query API
     |
-Job service ---- provider adapters (OpenRouter / fal / Suno)
+Job service ---- provider adapters (OpenRouter / fal)
     |                            |
 durable queue                saved remote handles
     |

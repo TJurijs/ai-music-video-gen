@@ -12,6 +12,7 @@ import { useConfirm } from "@/components/ConfirmDialog";
 import type { Character, ModelsConfig, Project, Song, ThemeAnalysis } from "@/lib/types";
 import Lightbox from "../Lightbox";
 import ModelsButton from "../ModelsButton";
+import { ImageModelOptions } from "../ModelOptions";
 
 const descriptionField = "studio-input block !h-auto min-h-24 resize-y py-2 leading-relaxed";
 const quietButton = "inline-flex min-h-8 items-center gap-1.5 rounded-md text-xs text-zinc-400 hover:text-white disabled:opacity-50";
@@ -211,7 +212,6 @@ function CharacterRow({
     return () => onDraft(character.id, false);
   }, [character.id, dirty, onDraft]);
   const active = portraits.find(p => p.is_active);
-  const portraitModels = Object.entries(models?.image || {}).filter(([, m]) => m.available !== false);
   const modelKey = modelChoice === "default" ? defaultImageModel || "" : modelChoice;
   const model = models?.image[modelKey];
   const modelProblem = models && imageGuideError(model, 0);
@@ -356,9 +356,7 @@ function CharacterRow({
         </div>
         <select id={`portrait-model-${character.id}`} aria-label={`Portrait model for ${character.name}`}
           className="studio-input" value={modelChoice} disabled={locked || !models} onChange={event => setModelChoice(event.target.value)}>
-          <option value="default">{models ? `Default · ${defaultImageModel ? modelName(defaultImageModel) : "Not configured"}` : "Loading image models…"}</option>
-          {modelChoice !== "default" && (!model || model.available === false) && <option value={modelChoice} disabled>{modelName(modelChoice)} · unavailable</option>}
-          {portraitModels.map(([key, option]) => <option key={key} value={key}>{option.name} · ~${imageEstimate(option)}</option>)}
+          <ImageModelOptions models={models} selected={modelChoice} defaultKey={defaultImageModel ?? ""} price />
         </select>
         {modelProblem ? <p role="alert" className="text-xs text-amber-300">{modelProblem}</p> :
           model?.role && <p className="text-xs text-zinc-400">{model.role}{model.billing === "tokens" && " · Token pricing"}</p>}

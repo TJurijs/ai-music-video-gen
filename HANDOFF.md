@@ -8,8 +8,8 @@ contains the current risk register and next architecture proposal.
 - Local single-user app on frontend `127.0.0.1:3000` and backend
   `127.0.0.1:8010`.
 - SQLite and generated media are local under `backend/` by default.
-- OpenRouter handles planning/images and normal video routes; selected
-  audio-reference video routes use fal; music generation uses Suno.
+- OpenRouter handles planning and image generation. Both OpenRouter and fal
+  support video generation. Songs come from uploaded audio files.
 - A generation retry may resume a persisted remote provider task. Never replace
   retry logic with an unconditional resubmit.
 - Character-reference mode and exact frame mode are intentionally exclusive for

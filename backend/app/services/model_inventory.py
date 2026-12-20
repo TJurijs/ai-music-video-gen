@@ -37,9 +37,6 @@ def _aliases() -> list[tuple[str, str]]:
         name = re.sub(r"\s*\([^)]*\)\s*$", "", model.get("name", ""))
         if name:
             aliases.append((name.casefold(), key))
-    # An old snapshot can predate today's separate provider key (Wan 2.7).
-    # Break duplicate slug ties in original catalog order, never set hash order.
-    # New snapshots carry an exact model_key which is looked up first.
     return sorted(dict.fromkeys(aliases), key=lambda entry: -len(entry[0]))
 
 
@@ -48,10 +45,11 @@ def _resolve_model(value: str | None, aliases: list[tuple[str, str]]) -> str | N
         return None
     normalized = value.strip().casefold()
     for alias, key in aliases:
-        if normalized == alias or (
-            normalized.startswith(alias)
-            and normalized[len(alias):len(alias) + 1] in (" ", "\t", "\n", "×", "·", "(")
-        ):
+        # A longer variant's name (e.g. HappyWan Prime) must never be
+        # credited to its base model once that variant leaves the catalog.
+        if normalized == alias or (normalized.startswith(alias) and re.match(
+            r"\s*(?:[×·(]|(?:song sync|r2v)\b)", normalized[len(alias):],
+        )):
             return key
     return None
 
@@ -59,9 +57,9 @@ def _resolve_model(value: str | None, aliases: list[tuple[str, str]]) -> str | N
 def _job_model(job: GenerationJob, aliases: list[tuple[str, str]]) -> str | None:
     snapshot = _object(job.request_json)
     for field in ("model_key", "model_id"):
-        key = _resolve_model(snapshot.get(field), aliases)
-        if key:
-            return key
+        value = snapshot.get(field)
+        if isinstance(value, str) and value.strip():
+            return _resolve_model(value, aliases)
     return _resolve_model(job.cost_detail, aliases)
 
 

@@ -336,14 +336,14 @@ async def test_image_payload_uses_structured_aspect_ratio(monkeypatch):
     def handle(request):
         requests.append(json.loads(request.content))
         return httpx.Response(200, json={
-            "choices": [{"message": {"images": [{"image_url": {"url": "data:image/png;base64," + base64.b64encode(b"image").decode()}}]}}],
+            "data": [{"b64_json": base64.b64encode(b"image").decode()}],
         })
 
     original_client = httpx.AsyncClient
     monkeypatch.setattr(openrouter.httpx, "AsyncClient", lambda **kw: original_client(transport=httpx.MockTransport(handle), **kw))
-    result = await openrouter.generate_image("A wide shot", "gemini-3.1-flash-image", aspect_ratio="16:9")
+    result = await openrouter.generate_image("A wide shot", "nano-banana-3", aspect_ratio="16:9")
     assert result.data == b"image"
-    assert requests[0]["image_config"] == {"aspect_ratio": "16:9"}
+    assert requests[0]["aspect_ratio"] == "16:9"
 
 
 @pytest.mark.asyncio

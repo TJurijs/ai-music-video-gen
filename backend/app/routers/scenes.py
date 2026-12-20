@@ -11,7 +11,7 @@ from typing import Optional
 
 from app.database import engine, get_session
 from app.models import Scene, SceneAsset, ScenePromptVersion, SceneReference, Song, Project, Character, GenerationJob
-from app.config import DIRECTOR_MAX_SECONDS, FAL_FRAME_AUDIO_ROUTES, settings, VIDEO_MODELS, video_durations, video_uses_audio_input
+from app.config import AssistantModel, DIRECTOR_MAX_SECONDS, FAL_FRAME_AUDIO_ROUTES, settings, VIDEO_MODELS, video_durations, video_uses_audio_input
 from app.services import openrouter, pricing
 from app.services.image_models import apply_image_settings
 from app.services.video_defaults import apply_video_settings
@@ -119,7 +119,7 @@ def _ensure_scene_idle(
                 GenerationJob.job_type == "video",
                 GenerationJob.status == "running",
                 or_(GenerationJob.external_id.isnot(None), and_(
-                    GenerationJob.provider == "heygen", GenerationJob.request_json.isnot(None),
+                    GenerationJob.provider == "fal", GenerationJob.request_json.isnot(None),
                 )),
             )
             .order_by(GenerationJob.id.desc())
@@ -232,8 +232,8 @@ class SceneCreate(BaseModel):
     description: Optional[str] = None
     video_prompt: Optional[str] = None
     image_prompt: Optional[str] = None
-    video_model: str = "wan-3.0"
-    image_model: str = "gemini-3.1-flash-image"
+    video_model: str = "happywan"
+    image_model: str = "nano-banana-3"
     resolution: str = "720p"
     align_to_beats: bool = True
     audio_sync_enabled: bool = False
@@ -286,7 +286,7 @@ class EndFrameUpdate(BaseModel):
 
 
 class ExpandPromptsRequest(BaseModel):
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
 
 
 class GenerateBatchRequest(BaseModel):
@@ -300,7 +300,7 @@ class GenerateBatchRequest(BaseModel):
     project_id: int
     song_id: int
     target_scene_duration: int = Field(default=8, ge=1, le=DIRECTOR_MAX_SECONDS)
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
     story_seed: Optional[str] = None
     # Where in the global scene list this batch fills. Frontend starts at 0
     # and increments by `batch_size` until `has_more=False`. First batch
@@ -1445,7 +1445,7 @@ async def expand_prompts(
 
 
 class ContinuationPromptRequest(BaseModel):
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
 
 
 @router.post("/{scene_id}/continuation-prompt")
@@ -1667,7 +1667,7 @@ async def generate_continuation_prompt(
 
 class SoftenPromptRequest(BaseModel):
     field: str  # "video_prompt" | "image_prompt"
-    llm_model: Optional[str] = None
+    llm_model: Optional[AssistantModel] = None
 
 
 @router.post("/{scene_id}/soften-prompt")
@@ -2131,7 +2131,7 @@ async def download_audio_chunk(scene_id: int, db: Session = Depends(get_session)
     config = VIDEO_MODELS.get(scene.video_model, {})
     audio_active = video_uses_audio_input(config, scene.audio_sync_enabled)
     # Keep the whole scene for playback, even when a provider requires a shorter input.
-    lossless = preview or (audio_active and config.get("audio_input_mode") in (*FAL_FRAME_AUDIO_ROUTES, "wan_r2v", "heygen_r2v"))
+    lossless = preview or (audio_active and config.get("audio_input_mode") in (*FAL_FRAME_AUDIO_ROUTES, "wan_r2v"))
     duration = scene.audio_end - scene.audio_start
     limit = duration - 0.15 if audio_active and not lossless else duration
     try:
