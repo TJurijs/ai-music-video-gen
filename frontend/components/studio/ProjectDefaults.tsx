@@ -6,6 +6,7 @@ import { Check, X, Loader2, SlidersHorizontal } from "lucide-react";
 import ModelsButton from "./ModelsButton";
 import { ImageModelOptions, VideoModelOptions } from "./ModelOptions";
 import { describeRoute, lengthLabel } from "@/lib/modelComparison";
+import { imagePriceLabel, imageProvider } from "@/lib/imageModels";
 import { api } from "@/lib/api";
 import type { Project, Scene } from "@/lib/types";
 import { isSceneBusy } from "@/lib/generationView";
@@ -91,7 +92,7 @@ export default function ProjectDefaults({ project, scenes, onDirtyChange, preven
           <select aria-label="Default image model" className={field} value={draft.default_image_model} disabled={locked} onChange={e => { setDraft({ ...draft, default_image_model: e.target.value }); setNotice(""); }}>
             <ImageModelOptions models={models} selected={draft.default_image_model} />
           </select>
-          <p className="mt-2 text-xs text-zinc-400">OpenRouter · {followsImage} scenes follow this default{image?.max_reference_images ? " · up to " + image.max_reference_images + " references" : ""}{image ? " · ~$" + image.price_per_image + " / image" : ""}{image?.price_per_reference ? " + $" + image.price_per_reference + " / guide" : ""}{image?.billing === "tokens" && " · token estimate"}</p>
+          <p className="mt-2 text-xs text-zinc-400">{imageProvider(image)} · {followsImage} scenes follow this default{image?.max_reference_images ? " · up to " + image.max_reference_images + " references" : ""}{image ? " · " + imagePriceLabel(image) + (image.billing === "plan" ? "" : " / image") : ""}{image?.price_per_reference ? " + $" + image.price_per_reference + " / guide" : ""}{image?.billing === "tokens" && " · token estimate"}</p>
           {image?.role && <p className="mt-1 text-xs text-zinc-400">{image.role}</p>}
         </div>
         <div className="min-w-0">

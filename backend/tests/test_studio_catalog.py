@@ -31,7 +31,7 @@ def test_catalog_hides_retired_models_and_reports_session_minimum():
 
 def test_catalog_roles_and_combinations():
     api = catalog_api()
-    for kind, count in (("image", 3), ("llm", 3), ("video", 9)):
+    for kind, count in (("image", 4), ("llm", 3), ("video", 9)):
         rows = actions.models(api, kind=kind)["matches"]
         assert len({m["id"] for m in rows}) == count
         assert all(m["role"] for m in rows)

@@ -13,11 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text, update
 from sqlmodel import Session, select
 
-from app.config import IMAGE_MODELS, settings
+from app.config import IMAGE_MODELS
 from app.database import engine, get_session
 from app.models import Character, CharacterAsset, GenerationJob, Scene, SceneAsset, SceneReference
 from app.services import openrouter
-from app.services.image_models import check_image_reference_count, check_image_references, image_extension
+from app.services.image_models import check_image_reference_count, check_image_references, image_connection_error, image_extension
 from app.services.media_files import remove_storage_file, storage_path_is_safe, upload_destination
 from app.services.pricing import image_cost
 from app.services.urls import to_storage_url
@@ -159,8 +159,8 @@ async def generate_reference_image(scene_id: int, data: ReferenceGenerationReque
             check_image_reference_count(config, len(data.guides))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        if not settings.openrouter_api_key:
-            raise HTTPException(400, "Configure an OpenRouter API key before generating images.")
+        if error := image_connection_error(config):
+            raise HTTPException(400, error)
         guides = []
         for guide in data.guides:
             if bool(guide.reference_id) == bool(guide.source):
@@ -193,7 +193,7 @@ async def generate_reference_image(scene_id: int, data: ReferenceGenerationReque
         price, detail = image_cost(data.image_model, len(guides))
         snapshot = {**data.model_dump(mode="json"), "route": "reference-image", "origin_scene_id": scene_id,
                     "fingerprint": fingerprint, "guides": guides}
-        job = GenerationJob(project_id=project_id, scene_id=None, job_type="image", provider="openrouter",
+        job = GenerationJob(project_id=project_id, scene_id=None, job_type="image", provider=config["provider"],
                             cost_usd=price, cost_detail=detail, request_json=json.dumps(snapshot, ensure_ascii=False))
         db.add(job); db.flush()
         result = _public(job)
@@ -266,6 +266,8 @@ async def run_reference_image(job_id: int):
                 job.request_json = json.dumps(snapshot, ensure_ascii=False)
             job.status = "failed"
             detail = "A provider charge may have occurred; check history before generating a new variation." if submitted else "No provider request was made."
+            if submitted and job.provider == "codex":
+                detail = "The request may count toward your ChatGPT usage."
             job.error = f"{str(exc)[:600]} No automatic retry was made. {detail}"
             job.completed_at = datetime.utcnow()
             db.add(job); db.commit()

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 
 from app.database import get_session, engine
-from app.models import Scene, GenerationJob, Project
+from app.models import Scene, GenerationJob, Project, YouTubeUpload
 from app.services.generation_service import generate_scene, scene_generation_preflight
 from app.services.generation_state import (
     release_stale_project_claims,
@@ -348,9 +348,14 @@ async def trigger_assembly(
             "Partial assembly requires a contiguous completed sequence starting at scene 1",
         )
 
+    if db.exec(select(YouTubeUpload).join(GenerationJob).where(
+        GenerationJob.project_id == project_id, YouTubeUpload.status == "running",
+    )).first():
+        raise HTTPException(409, "Wait for the YouTube upload before replacing this export.")
     job = GenerationJob(
         project_id=project_id,
         job_type="assembly",
+        request_json='{"partial":true}' if done_count < len(scenes) else '{"partial":false}',
         provider="ffmpeg",
         status="running",
         cost_usd=0.0,

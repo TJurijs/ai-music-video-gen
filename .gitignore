@@ -11,6 +11,10 @@
 backend/.env
 frontend/.env
 frontend/.env.local
+client_secret*.json
+desktop-client.json
+*.dpapi
+youtube-token*.json
 
 # ─── User-generated content (gigabytes of media) ─────────────
 # Generated images, videos, extracted frames, lipsync clips,

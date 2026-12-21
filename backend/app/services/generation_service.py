@@ -19,7 +19,9 @@ from sqlmodel import Session, select, or_, and_
 from app.config import FAL_FRAME_AUDIO_ROUTES, settings, VIDEO_MODELS, IMAGE_MODELS, video_durations, video_uses_audio_input
 from app.models import Scene, SceneAsset, GenerationJob, Project, Character, Song
 from app.services import openrouter, fal_client, pricing
-from app.services.image_models import check_image_references, image_extension
+from app.services.cast import mentions_character, scene_text
+from app.services.image_models import check_image_references, image_connection_error, image_extension
+from app.services.chatgpt import PLAN_USAGE
 from app.services.media_files import remove_storage_file, validate_media
 from app.services.versioning import make_active
 from app.services.scene_timing import active_video_timing_matches
@@ -437,7 +439,7 @@ async def _run_pipeline(
             raise RuntimeError("FAL_API_KEY is missing. No image or video generation was submitted.")
     if use_audio_sync and not settings.fal_api_key:
         raise RuntimeError(
-            "Audio-sync requires FAL_API_KEY in .env. Add the key or turn "
+            "Audio-sync requires FAL_API_KEY. Add the key in Connections or turn "
             "off audio-sync on this scene. No image or video generation was submitted."
         )
     if use_audio_sync and model_cfg.get("audio_input_mode") in FAL_FRAME_AUDIO_ROUTES:
@@ -471,7 +473,7 @@ async def _run_pipeline(
 
 
 # ---------------------------------------------------------------------------
-# Image generation (OpenRouter)
+# Image generation
 # ---------------------------------------------------------------------------
 
 async def _generate_image(scene: Scene, db: Session) -> None:
@@ -503,10 +505,10 @@ async def _generate_image(scene: Scene, db: Session) -> None:
     cost, detail = pricing.image_cost(scene.image_model, len(ref_paths))
     snapshot = {
         "prompt": prompt, "reference_image_paths": ref_paths, "visual_references": references,
-        "route": f"openrouter-{image_cfg['route']}", "model_key": scene.image_model,
+        "route": f"{image_cfg['provider']}-{image_cfg['route']}", "model_key": scene.image_model,
         "model_id": image_cfg["model_id"], "aspect_ratio": aspect,
     }
-    job = _create_job(db, scene, "image", "openrouter", cost, detail, request_snapshot=snapshot)
+    job = _create_job(db, scene, "image", image_cfg["provider"], cost, detail, request_snapshot=snapshot)
     dest: str | None = None
     temporary: str | None = None
     try:
@@ -546,6 +548,7 @@ async def _generate_image(scene: Scene, db: Session) -> None:
             metadata={
                 "prompt": prompt,
                 "char_refs": char_count,
+                "provider": image_cfg["provider"],
                 "image_refs": len(ref_paths),
                 "visual_references": references,
                 "reference_image_paths": ref_paths,
@@ -645,32 +648,12 @@ def _find_character_references(scene: Scene, db: Session) -> list[str]:
     chars = db.exec(
         select(Character).where(Character.project_id == scene.project_id)
     ).all()
-    haystack = " ".join([
-        scene.video_prompt or "",
-        scene.image_prompt or "",
-        scene.description or "",
-    ]).lower()
+    haystack = scene_text(scene)
     refs: list[str] = []
     for c in chars:
         if not c.reference_image_path or not os.path.exists(c.reference_image_path):
             continue
-        name = (c.name or "").lower().strip()
-        if not name:
-            continue
-        # Match full name OR any individual token (single-word names match
-        # themselves; multi-word names like "Elias Thorne" also match
-        # bare "Elias").
-        candidates = [name, *name.split()]
-        matched = any(
-            candidate
-            and re.search(
-                rf"(?<!\w){re.escape(candidate)}(?!\w)",
-                haystack,
-                flags=re.IGNORECASE,
-            )
-            for candidate in candidates
-        )
-        if matched:
+        if mentions_character(haystack, c.name or ""):
             refs.append(c.reference_image_path)
     return refs
 
@@ -1289,7 +1272,7 @@ async def _generate_video_fal_frame_audio(
 ) -> None:
     """Render a scene with its song excerpt and selected opening/closing stills."""
     if not settings.fal_api_key:
-        raise RuntimeError("Audio-sync requires FAL_API_KEY in .env.")
+        raise RuntimeError("Audio-sync requires FAL_API_KEY. Add it in Connections.")
 
     mode = model_cfg["audio_input_mode"]
     route = FAL_FRAME_AUDIO_ROUTES[mode]
@@ -1627,7 +1610,7 @@ async def _generate_video_fal_reference_audio(
     model_name = model_cfg.get("name", scene.video_model)
     if not settings.fal_api_key:
         raise RuntimeError(
-            f"Audio-sync requires FAL_API_KEY in .env — the fal {model_name} R2V "
+            f"Audio-sync requires FAL_API_KEY in Connections — the fal {model_name} R2V "
             "endpoint isn't reachable via OpenRouter. Add the key or turn "
             "off audio-sync on this scene."
         )
@@ -2031,8 +2014,6 @@ def scene_generation_preflight(
     )
 
     if image_will_generate:
-        if not settings.openrouter_api_key:
-            errors.append("OPENROUTER_API_KEY is missing. Image generation cannot be submitted.")
         if scene.image_model not in IMAGE_MODELS:
             errors.append(
                 f"Unknown image model '{scene.image_model}'. Choose an available image model."
@@ -2041,8 +2022,13 @@ def scene_generation_preflight(
             errors.append(IMAGE_MODELS[scene.image_model].get("unavailable_reason") or "This image model is unavailable.")
         else:
             image_cfg = IMAGE_MODELS[scene.image_model]
+            if error := image_connection_error(image_cfg):
+                errors.append(error)
+            elif image_cfg["provider"] == "codex":
+                warnings.append(PLAN_USAGE)
             if phase == "image":
-                provider, route = "openrouter", f"openrouter-{image_cfg['route']}"
+                provider = image_cfg["provider"]
+                route = f"{provider}-{image_cfg['route']}"
             try:
                 paths = _generation_reference_paths(scene, db, "image")
                 check_image_references(image_cfg, paths)

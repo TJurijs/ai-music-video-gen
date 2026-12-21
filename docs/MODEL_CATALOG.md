@@ -1,6 +1,7 @@
 # Studio model guide
 
-The studio offers **9 video models, 3 still-image models and 3 assistants**.
+The studio offers **9 video models, 3 OpenRouter still-image models and 3 OpenRouter assistants**.
+Connecting ChatGPT adds its image tool and compatible models from the local Codex account.
 The [December provider review](VIDEO_MODELS_2026_12.md) describes the earlier catalog.
 A provider can offer additional modes outside the studio.
 
@@ -46,17 +47,23 @@ the video model. A portrait used to create the opening still works with any mode
 
 | Model | Use | Maximum references | Studio estimate |
 |---|---|---|---|
+| ChatGPT Images via Codex | Portraits, scene stills and reference images | 8 in Studio | ChatGPT plan usage |
 | [FLUX 3.1 Image](https://openrouter.ai/black-forest-labs/flux-3-1-image) | Low-cost drafts with multiple guides | 10 | $0.0225 at 1K, references included |
 | [Nano Banana 3](https://openrouter.ai/google/gemini-nano-banana-3) | Default for the same people and settings across shots | 14 | ~$0.04 at 1K |
 | [GPT Image 2.6 Sunburst](https://openrouter.ai/openai/gpt-image-2.6-sunburst) | Precise edits or text in the picture | 16 | ~$0.04 at medium quality |
 
-The last two use token billing. Actual cost depends on inputs and outputs.
+ChatGPT Images uses the connected account's default Codex model to call its
+image tool. The requested aspect ratio is guidance. Check the returned framing
+before animation. The last two OpenRouter models use token billing. Actual cost depends on inputs and outputs.
 See the [OpenRouter image catalog](https://openrouter.ai/api/v1/images/models).
 
 ## Planning and writing
 
 The planning assistant is shared across writing tools for each plan on this
-device. All three accept images and structured output. Prices are USD per
+device. **Connections → Connect ChatGPT** adds assistants with text and image
+input, and a reasoning selector for supported levels. Each request uses a fresh
+thread. ChatGPT usage is excluded from project USD estimates. The three
+OpenRouter assistants below accept images and structured output. Prices are USD per
 million input / output tokens from the [OpenRouter model catalog](https://openrouter.ai/api/v1/models).
 
 | Assistant | Use | Input / output |

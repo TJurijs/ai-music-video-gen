@@ -8,6 +8,18 @@ const current = { name: "Gemini Helium", model_id: "google/gemini-helium", input
 const original = { name: "Gemini 3.5 Flash Lite", model_id: "google/gemini-3.5-flash-lite" };
 const models = { llm: { helium: current, flash: original }, video: {}, image: {} };
 
+test("ChatGPT keeps the chosen reasoning level across writing tools and fails closed on disconnect", () => {
+  const gpt = { provider: "codex" as const, model_id: "codex/gpt-test", name: "GPT Test",
+    reasoning_efforts: ["low", "medium", "high"], default_effort: "medium" };
+  const connected = { ...models, llm: { ...models.llm, gpt } };
+  expect(resolveAssistant(connected, gpt.model_id).modelId).toBe(gpt.model_id);
+  const choice = gpt.model_id + ":high";
+  expect(resolveAssistant(connected, choice)).toMatchObject({ modelId: choice, effort: "high", active: gpt });
+  expect(resolveAssistant(connected, gpt.model_id + ":invalid").modelId).toBeUndefined();
+  expect(resolveAssistant(models, choice).modelId).toBeUndefined();
+  expect(assistantRates(gpt)).toContain("ChatGPT plan");
+});
+
 test("assistant selection preserves the configured default and passes a full model id", () => {
   expect(resolveAssistant(models, "").active).toEqual(original);
   expect(resolveAssistant(models, current.model_id).active).toEqual(current);

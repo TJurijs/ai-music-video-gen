@@ -6,6 +6,29 @@ import type {
 
 const BASE = "/api";
 
+export type KeyProvider = "openrouter" | "fal";
+export type TimingMode = "scribe" | "vocals" | "whisper";
+export type ConnectionState = {
+  chatgpt: { installed: boolean; connected: boolean; models: string[]; checked_at: string | null };
+  storage: "windows" | "private_file";
+  providers: Record<KeyProvider, { source: "local" | "environment" | "missing" | "unreadable"; fallback: boolean }>;
+  youtube: { configured: boolean; switch_pending: boolean; playlist_access: boolean; issue: string | null; channel: { id: string; name: string } | null };
+};
+export type YouTubeUpload = {
+  status: "running" | "failed" | "completed";
+  progress: number;
+  privacy: string;
+  video_id: string | null;
+  channel_id: string;
+  message: string | null;
+};
+
+function local<T>(path: string, method = "GET", body?: string | FormData) {
+  const headers: Record<string, string> = { "X-Studio-UI": "connections" };
+  if (typeof body === "string") headers["Content-Type"] = "application/json";
+  return request<T>("/connections" + path, { method, headers, body, cache: "no-store" });
+}
+
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) {
     super(message);
@@ -73,6 +96,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 // Projects
 // ---------------------------------------------------------------------------
 export const api = {
+  connections: {
+    status: () => local<ConnectionState>(""),
+    connectChatGPT: () => local<void>("/chatgpt", "PUT"),
+    disconnectChatGPT: () => local<void>("/chatgpt", "DELETE"),
+    save: (provider: KeyProvider, key: string) => local<void>(`/keys/${provider}`, "PUT", JSON.stringify({ key })),
+    remove: (provider: KeyProvider) => local<void>(`/keys/${provider}`, "DELETE"),
+    importDesktop: (json: string, stage: boolean) => local<void>("/youtube/client" + (stage ? "?stage=true" : ""), "PUT", json),
+    cancelSwitch: () => local<void>("/youtube/replacement", "DELETE"),
+    forgetDesktop: () => local<void>("/youtube/client", "DELETE"),
+    connect: (playlists = false) => local<{url: string}>("/youtube/connect" + (playlists ? "?playlists=true" : ""), "POST"),
+    playlists: (channel: string) => local<Array<{ id: string; name: string; privacy: string }>>(
+      "/youtube/playlists?channel_id=" + encodeURIComponent(channel)),
+    disconnect: () => local<void>("/youtube/channel", "DELETE"),
+    uploadStatus: (id: number) => local<YouTubeUpload | null>(`/youtube/exports/${id}`),
+    publish: (id: number, form: FormData) => local<{status: string}>(`/youtube/exports/${id}`, "POST", form),
+  },
   providers: {
     status: () => request<{ openrouter: boolean; fal: boolean }>("/providers"),
   },
@@ -157,16 +196,22 @@ export const api = {
   // ---------------------------------------------------------------------------
   songs: {
     get: (id: number) => request<Song>(`/songs/${id}`),
+    updateLyrics: (id: number, lyrics: string, previous: string | null) =>
+      request<Song>(`/songs/${id}/lyrics`, {
+        method: "PATCH", body: JSON.stringify({ lyrics, previous_lyrics: previous }),
+      }),
     delete: (id: number) => request<void>(`/songs/${id}`, { method: "DELETE" }),
-    analyze: (id: number, llm_model?: string) =>
+    analyze: (id: number, llm_model?: string, timing: TimingMode = "scribe", refresh?: { keepLyrics: boolean }) =>
       request<{ message: string; song_id: number; song: Song }>(
-        `/songs/${id}/analyze${llm_model ? `?llm_model=${encodeURIComponent(llm_model)}` : ""}`,
+        `/songs/${id}/analyze?timing=${timing}` +
+        (llm_model ? `&llm_model=${encodeURIComponent(llm_model)}` : "") +
+        (refresh ? `&vocals_only=true&keep_lyrics=${refresh.keepLyrics}` : ""),
         { method: "POST" },
       ),
-    upload: async (projectId: number, title: string, artist: string, file: File, llm_model?: string): Promise<Song> => {
+    upload: async (projectId: number, title: string, artist: string, file: File, llm_model?: string, timing: TimingMode = "scribe"): Promise<Song> => {
       const form = new FormData();
       form.append("file", file);
-      const params = new URLSearchParams({ project_id: String(projectId), title, artist });
+      const params = new URLSearchParams({ project_id: String(projectId), title, artist, timing });
       if (llm_model) params.set("llm_model", llm_model);
       const res = await fetch(`${BASE}/songs/upload?${params}`, { method: "POST", body: form });
       if (!res.ok) throw await responseError(res);

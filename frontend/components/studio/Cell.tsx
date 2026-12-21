@@ -1,6 +1,6 @@
 "use client";
 import { ReactNode, useEffect, useState } from "react";
-import { Check, Loader2, AlertCircle, Circle } from "lucide-react";
+import { stage } from "@/lib/studioWorkflow";
 
 export type CellStatus = "locked" | "ready" | "running" | "complete" | "error" | "skipped";
 
@@ -31,6 +31,6 @@ export default function Cell({
       {subtitle && <span className="min-w-0 truncate text-[13px] text-zinc-400">{subtitle}</span>}
       <div className="ml-auto">{badge}</div>
     </header>
-    {(expanded || visited) && !locked && <div id={`cell-content-${step}`} className={step <= 2 ? "studio-panel px-4 pb-4 sm:px-5 sm:pb-5" : "min-w-0"}>{children}</div>}
+    {(expanded || visited) && !locked && <div id={`cell-content-${step}`} className={step === stage.song || step === stage.characters ? "studio-panel px-4 pb-4 sm:px-5 sm:pb-5" : "min-w-0"}>{children}</div>}
   </section>;
 }

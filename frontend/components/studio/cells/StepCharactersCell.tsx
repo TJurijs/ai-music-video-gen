@@ -7,9 +7,10 @@ import {
   Check, History, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, UserRound, Wand2, X, ZoomIn,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { imageEstimate, imageGuideError } from "@/lib/imageModels";
+import { imagePriceLabel, imageGuideError, imageProvider } from "@/lib/imageModels";
 import { useConfirm } from "@/components/ConfirmDialog";
-import type { Character, ModelsConfig, Project, Song, ThemeAnalysis } from "@/lib/types";
+import type { Character, ModelsConfig, Project, Scene, Song, ThemeAnalysis } from "@/lib/types";
+import { textMentionsCharacter } from "./generate/shared";
 import Lightbox from "../Lightbox";
 import ModelsButton from "../ModelsButton";
 import { ImageModelOptions } from "../ModelOptions";
@@ -32,8 +33,8 @@ function suggestionStyle(project: Project, song?: Song) {
 }
 
 export default function StepCharactersCell({
-  project, characters, song, archive, onDirtyChange,
-}: { project: Project; characters: Character[]; song?: Song; archive: string[]; onDirtyChange: (dirty: boolean) => void }) {
+  project, characters, song, archive, planBusy, planDrafts, onDirtyChange,
+}: { project: Project; characters: Character[]; song?: Song; archive: string[]; planBusy: boolean; planDrafts: boolean; onDirtyChange: (dirty: boolean) => void }) {
   const qc = useQueryClient();
   const { modelId } = useAssistant(project.id);
   const { data: models, error: modelError, refetch } = useQuery({
@@ -51,6 +52,7 @@ export default function StepCharactersCell({
   const [form, setForm] = useState({ name: "", description: "" });
   const [style, setStyle] = useState<string | null>(null);
   const [count, setCount] = useState(3);
+  const sceneCount = project.scenes?.length ?? 0;
   const [preview, setPreview] = useState<{ src: string; caption: string } | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["project", project.id] });
   const visualStyle = style ?? suggestionStyle(project, song);
@@ -79,7 +81,10 @@ export default function StepCharactersCell({
   });
   const suggest = useMutation({
     mutationFn: () => api.projects.suggestCharacters(project.id, { count, visual_style: visualStyle, llm_model: modelId }),
-    onSuccess: () => { setPanel(null); return refresh(); },
+    onSuccess: data => {
+      if (data.characters.length) setPanel(null);
+      return Promise.all([refresh(), qc.invalidateQueries({ queryKey: ["costs", project.id] })]);
+    },
   });
   const ready = characters.filter(c => c.reference_image_url).length;
 
@@ -95,7 +100,7 @@ export default function StepCharactersCell({
       </div>
       {!panel && <div className="flex flex-wrap gap-2">
         <button type="button" className="studio-button" onClick={() => { suggest.reset(); setPanel("suggest"); }}>
-          <Wand2 className="h-4 w-4" /> Suggest with AI
+          <Wand2 className="h-4 w-4" /> {sceneCount ? "Suggest from scene plan" : "Suggest with AI"}
         </button>
         <button type="button" className="studio-primary" onClick={() => { add.reset(); setPanel("add"); }}>
           <Plus className="h-4 w-4" /> Add character
@@ -130,7 +135,9 @@ export default function StepCharactersCell({
     </form>}
 
     {panel === "suggest" && <div className="space-y-3 rounded-xl border border-white/10 bg-surface-2 p-4">
-      <p className="text-[13px] text-zinc-300">AI adds names and descriptions to this project. You choose which portraits to generate.</p>
+      <p className="text-[13px] text-zinc-300">{sceneCount
+        ? "AI looks for recurring characters in your saved scenes, keeps their names and skips characters already added."
+        : "AI suggests characters from your brief, song and visual style."} You choose which portraits to generate.</p>
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
         <label>
           <span className="studio-label">Visual style</span>
@@ -138,21 +145,24 @@ export default function StepCharactersCell({
             disabled={suggest.isPending} onChange={event => setStyle(event.target.value)} />
         </label>
         <label>
-          <span className="studio-label">New characters</span>
+          <span className="studio-label">{sceneCount ? "Add up to" : "New characters"}</span>
           <select className="studio-input" value={count} disabled={suggest.isPending} onChange={event => setCount(Number(event.target.value))}>
             {[1, 2, 3, 4, 5, 6].map(n => <option key={n}>{n}</option>)}
           </select>
         </label>
       </div>
       {suggest.error && <Alert message={suggest.error.message} />}
+      {suggest.isSuccess && !suggest.data.characters.length && <p role="status" className="text-xs text-amber-300">No new characters found. You can add a character manually or continue to Generate.</p>}
       <div className="flex flex-wrap items-center gap-2">
         <p className="mr-auto text-xs text-zinc-400">
-          {song?.theme_analysis ? "Uses the song analysis and visual style." : "Song analysis is unavailable. Suggestions use your visual style."}
+          {planBusy ? "Waiting for scene planning to finish." : planDrafts ? "Only saved edits will be used. Save changes first to include them."
+            : sceneCount ? `Uses ${sceneCount} saved scene${sceneCount === 1 ? "" : "s"} in this version. Prompts stay unchanged.`
+            : "Create a scene plan first to get suggestions based on your shots."}
         </p>
         <button type="button" className="studio-button" disabled={suggest.isPending} onClick={() => setPanel(null)}>Cancel</button>
-        <button type="button" className="studio-primary" onClick={() => suggest.mutate()} disabled={suggest.isPending || !modelId}>
+        <button type="button" className="studio-primary" onClick={() => suggest.mutate()} disabled={planBusy || suggest.isPending || !modelId}>
           {suggest.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
-          {suggest.isPending ? "Creating…" : `Add ${count} with AI`}
+          {suggest.isPending ? "Creating…" : sceneCount ? `Add up to ${count} with AI` : `Add ${count} with AI`}
         </button>
       </div>
     </div>}
@@ -161,7 +171,7 @@ export default function StepCharactersCell({
       Couldn’t refresh image models. <button type="button" className="underline" onClick={() => refetch()}>Try again</button>
     </div>}
     {characters.map(character => <CharacterRow
-      key={character.id} character={character} projectId={project.id} models={models}
+      key={character.id} character={character} projectId={project.id} models={models} scenes={project.scenes}
       defaultImageModel={project.default_image_model} onRefresh={refresh} onDraft={trackDraft}
       onPreview={(src, description) => setPreview({
         src, caption: [character.name, description && (description.length > 130 ? description.slice(0, 130) + "…" : description)].filter(Boolean).join(" · "),
@@ -185,12 +195,13 @@ export default function StepCharactersCell({
 }
 
 function CharacterRow({
-  character, projectId, defaultImageModel, models, onRefresh, onPreview, onDraft,
+  character, projectId, defaultImageModel, models, scenes, onRefresh, onPreview, onDraft,
 }: {
   character: Character;
   projectId: number;
   defaultImageModel?: string;
   models?: ModelsConfig;
+  scenes?: Scene[];
   onRefresh: () => Promise<void>;
   onDraft: (id: number, dirty: boolean) => void;
   onPreview: (src: string, description?: string | null) => void;
@@ -215,9 +226,12 @@ function CharacterRow({
   const modelKey = modelChoice === "default" ? defaultImageModel || "" : modelChoice;
   const model = models?.image[modelKey];
   const modelProblem = models && imageGuideError(model, 0);
-  const price = model && !modelProblem ? imageEstimate(model) : null;
+  const price = model && !modelProblem ? imagePriceLabel(model) : null;
   const modelName = (key?: string | null) => key === "uploaded" ? "Uploaded" : key ? models?.image[key]?.name || key : "Saved portrait";
   const portrait = character.reference_image_url;
+  const mentions = scenes?.filter(s => textMentionsCharacter(
+    [s.description, s.image_prompt, s.video_prompt].join(" "), character.name,
+  )).map(s => s.order).sort((a, b) => a - b) ?? [];
 
   const handlers = {
     onMutate: () => setError(null),
@@ -306,6 +320,10 @@ function CharacterRow({
       </div> : <div className="min-w-0 space-y-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3">
           <h3 className="min-w-0 break-words text-base font-semibold">{character.name}</h3>
+          {!!scenes?.length && <span className={mentions.length ? "text-xs text-zinc-400" : "text-xs text-amber-300"}
+            title={mentions.length ? "Scenes " + mentions.join(", ") : "Use this name in a saved scene description or prompt to match the portrait."}>
+            {mentions.length ? `Named in ${mentions.length} scene${mentions.length === 1 ? "" : "s"}` : "Name missing from plan"}
+          </span>}
           <button type="button" className={deleteButton + " ml-auto"} title="Delete character" aria-label={`Delete ${character.name}`}
             disabled={locked} onClick={async () => {
               if (await confirm({
@@ -325,14 +343,14 @@ function CharacterRow({
           {character.description && <button type="button" disabled={locked || !modelId} className={quietButton} onClick={async () => {
             if (await confirm({
               title: "Expand this description?",
-              message: "Add detail to the saved description using the current style and theme. Existing portraits stay saved.",
+              message: "Add detail using the saved scenes that mention this character, the project style and the song theme. Existing portraits stay saved.",
               confirmLabel: "Expand with AI",
             })) expand.mutate();
           }}><Wand2 className="h-3.5 w-3.5" />{expand.isPending ? "Expanding…" : "Expand with AI"}</button>}
           <button type="button" disabled={locked || !modelId} className={quietButton} onClick={async () => {
             if (await confirm({
               title: `Rewrite ${character.name}’s description?`,
-              message: "AI will replace the current description using the name, project style and song theme. Your portraits stay saved.",
+              message: "AI will replace the description using the name, matching scenes, project style and song theme. Your portraits stay saved.",
               confirmLabel: "Rewrite with AI",
             })) rewrite.mutate();
           }}>
@@ -351,7 +369,7 @@ function CharacterRow({
 
       <div className="col-span-full min-w-0 space-y-2 border-t border-white/10 pt-3 lg:col-span-1 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-xs font-medium text-zinc-300" htmlFor={`portrait-model-${character.id}`}>Next portrait · OpenRouter</label>
+          <label className="text-xs font-medium text-zinc-300" htmlFor={`portrait-model-${character.id}`}>Next portrait · {imageProvider(model)}</label>
           <ModelsButton modelsKind="image" compact disabled={locked} onPickImage={setModelChoice} />
         </div>
         <select id={`portrait-model-${character.id}`} aria-label={`Portrait model for ${character.name}`}
@@ -367,7 +385,7 @@ function CharacterRow({
             title={portrait ? "Create a new active portrait and keep older versions" : "Create the first portrait"}>
             {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             {generating ? "Generating…" : portrait ? "New version" : "Generate portrait"}
-            {!generating && price && <span className="whitespace-nowrap font-mono text-xs">~${price}</span>}
+            {!generating && price && <span className="whitespace-nowrap font-mono text-xs">{price}</span>}
           </button>
           <button type="button" className="studio-button" disabled={locked} onClick={() => fileRef.current?.click()}
             aria-label={`Upload portrait for ${character.name}`} title="Upload JPG, PNG or WebP">

@@ -14,13 +14,15 @@ import StepCharactersCell from "./cells/StepCharactersCell";
 import StepPlanCell from "./cells/StepPlanCell";
 import StepGenerateCell from "./cells/StepGenerateCell";
 import StepAssembleCell from "./cells/StepAssembleCell";
-import { isSceneBusy } from "@/lib/generationView";
+import { isSceneBusy, isVideoComplete } from "@/lib/generationView";
 import { songPosition, versionHref } from "@/lib/planVersions";
+import { nextStep, stage } from "@/lib/studioWorkflow";
 import { archivedPortraits, hasEarlierPlanMedia } from "@/lib/projectMedia";
 import StudioMark from "./StudioMark";
 import ModelsButton from "./ModelsButton";
 import ProjectDefaults from "./ProjectDefaults";
 import { useConfirm } from "@/components/ConfirmDialog";
+import { ConnectionsLink } from "@/components/ConnectionsLink";
 
 interface Props {
   project: Project;
@@ -68,15 +70,15 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
     ? "complete"
     : "ready";
 
+  const completedVideos = scenes.filter(isVideoComplete).length;
   const generateStatus: CellStatus = scenes.length === 0
     ? "locked"
     : (() => {
-        const done = scenes.filter((s) => s.status === "done" && !s.video_timing_stale).length;
         const running = scenes.some(isSceneBusy);
         const errored = scenes.some((s) => s.status === "error" || !!s.error_message);
         if (running) return "running";
         if (errored) return "error";
-        if (done === scenes.length) return "complete";
+        if (completedVideos === scenes.length) return "complete";
         return "ready";
       })();
 
@@ -86,21 +88,26 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   const hasContiguousOpening = orderedScenes.length > 0 && orderedScenes[0].status === "done" && !orderedScenes[0].video_timing_stale;
   const assembleStatus: CellStatus = hasContiguousOpening && !overlappingCuts ? "ready" : "locked";
 
-  const stepLabels = ["Song", "Characters", "Scene plan", "Generate", "Export"];
-  const stepStatuses = [songStatus, charactersStatus, planStatus, generateStatus, assembleStatus];
-  const recommendedStep = scenes.length ? (generateStatus === "complete" && assembleStatus !== "locked" ? 5 : 4)
-    : songStatus !== "complete" ? 1 : characters.length ? 3 : 2;
+  const steps = [
+    { id: stage.song, label: "Song", status: songStatus, draft: songDrafts },
+    { id: stage.plan, label: "Scene plan", status: planStatus, draft: planDrafts, lockedNote: "Analyze a song first" },
+    { id: stage.characters, label: "Characters", status: charactersStatus, draft: castDrafts, hint: "Optional recurring characters" },
+    { id: stage.generate, label: "Generate", status: generateStatus, draft: sceneDrafts, lockedNote: "Create a scene plan first" },
+    { id: stage.export, label: "Export", status: assembleStatus,
+      lockedNote: overlappingCuts ? "Resolve overlapping scenes in the plan" : "Finish the first video to export" },
+  ];
+  const recommendedStep = scenes.length
+    ? generateStatus === "complete" && assembleStatus !== "locked" ? stage.export : stage.generate
+    : songStatus === "complete" ? stage.plan : stage.song;
   const [step, setStep] = useState(() => {
     if (typeof window === "undefined") return recommendedStep;
     const requested = Number(new URLSearchParams(window.location.search).get("step"));
-    return Number.isInteger(requested) && requested >= 1 && requested <= 5 ? requested : recommendedStep;
+    return steps.some(item => item.id === requested) ? requested : recommendedStep;
   });
   const [showEditProject, setShowEditProject] = useState(false);
-  const active = stepStatuses[step - 1] === "locked" ? recommendedStep : step;
-  const lockedNote = ["", "", "Analyze a song first", "Create a scene plan first",
-    overlappingCuts ? "Resolve overlapping scenes in the plan" : "Finish the first video to export"];
+  const active = steps[step - 1].status === "locked" ? recommendedStep : step;
   const openStep = (next: number) => {
-    if (stepStatuses[next - 1] === "locked") return;
+    if (steps[next - 1].status === "locked") return;
     setStep(next);
     const url = new URL(window.location.href);
     url.searchParams.set("step", String(next));
@@ -114,15 +121,15 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  const next = active === 1 && songStatus !== "complete" && !scenes.length ? null
-    : active < 5 && stepStatuses[active] !== "locked" ? active + 1 : null;
+  const next = nextStep(active, scenes.length > 0, planStatus !== "locked", assembleStatus !== "locked");
+  const skippingCast = active === stage.characters && next === stage.generate && !characters.length;
   const name = project.plan_version_name || "V1 · Original";
   const versionOptions = versions.data ?? [{ id: project.id, name, scene_count: scenes.length }];
   const switchVersion = async (value: string) => {
     if (planBusy || project.scene_plan_claim) return;
     if (value === "new") {
       setNewVersionRequest(count => count + 1);
-      openStep(3);
+      openStep(stage.plan);
       return;
     }
     const id = Number(value);
@@ -172,41 +179,40 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
                 </select>
               </label>}
           {costs && costs.total_usd > 0 && <span className="hidden text-xs text-zinc-400 md:block" title={`Recorded cost across ${costs.job_count} jobs`}>Spent <strong className="ml-1 font-mono font-medium text-zinc-200">{fmtCost(costs.total_usd)}</strong></span>}
-          <div className="flex items-center gap-2"><ModelsButton project={project} scenes={scenes} />
+          <div className="flex items-center gap-2"><ConnectionsLink fromProject /><ModelsButton project={project} scenes={scenes} />
           <ProjectDefaults project={project} scenes={scenes} onDirtyChange={setDefaultDrafts} preventApply={sceneDrafts || planDrafts} /></div>
         </div>
         <div className="border-t border-white/[.06]">
           <nav aria-label="Project workflow" className="workspace flex items-stretch gap-1 sm:gap-5">
-            {stepLabels.map((label, index) => {
-              const state = stepStatuses[index];
-              const selected = index + 1 === active;
-              return <button key={label} type="button" onClick={() => openStep(index + 1)} disabled={state === "locked"}
-                aria-current={selected ? "step" : undefined} aria-label={label + (state === "locked" ? " · " + lockedNote[index] : "")}
-                title={state === "locked" ? lockedNote[index] : index === 1 ? "Optional recurring characters" : label}
+            {steps.map(({ id, label, status: state, draft, lockedNote, hint }) => {
+              const selected = id === active;
+              return <button key={label} type="button" onClick={() => openStep(id)} disabled={state === "locked"}
+                aria-current={selected ? "step" : undefined} aria-label={label + (state === "locked" ? " · " + lockedNote : "")}
+                title={state === "locked" ? lockedNote : hint ?? label}
                 className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap border-b-2 py-2 text-[11px] font-medium disabled:opacity-60 sm:flex-none sm:flex-row sm:gap-2 sm:px-2 sm:py-3 sm:text-[13px] ${selected ? "border-accent text-accent" : "border-transparent text-zinc-400 enabled:hover:text-zinc-100"}`}>
                 <span className={`grid h-5 w-5 place-items-center rounded-full text-[11px] ${selected ? "bg-accent text-black" : state === "complete" ? "bg-emerald-400/10 text-emerald-300" : "bg-white/[.06]"}`}>
-                  {state === "running" ? <Loader2 className="h-3 w-3 animate-spin" /> : state === "locked" ? <LockKeyhole className="h-3 w-3"/> : state === "error" ? <AlertCircle className="h-3.5 w-3.5 text-rose-400"/> : state === "complete" && !selected ? <Check className="h-3.5 w-3.5" /> : index + 1}
+                  {state === "running" ? <Loader2 className="h-3 w-3 animate-spin" /> : state === "locked" ? <LockKeyhole className="h-3 w-3"/> : state === "error" ? <AlertCircle className="h-3.5 w-3.5 text-rose-400"/> : state === "complete" && !selected ? <Check className="h-3.5 w-3.5" /> : id}
                 </span>{label}
-                {[songDrafts, castDrafts, planDrafts, sceneDrafts][index] && <span className="sr-only sm:not-sr-only sm:text-[10px] sm:text-amber-300">Unsaved</span>}
+                {draft && <span className="sr-only sm:not-sr-only sm:text-[10px] sm:text-amber-300">Unsaved</span>}
               </button>;
             })}
-            {next && <button className="my-auto ml-auto hidden items-center gap-2 text-xs font-medium text-zinc-300 hover:text-accent md:flex" onClick={() => openStep(next)}>{active === 2 && !characters.length ? "Skip to" : "Next ·"} {stepLabels[next-1]} <ChevronRight className="h-3.5 w-3.5" /></button>}
+            {next && <button className="my-auto ml-auto hidden items-center gap-2 text-xs font-medium text-zinc-300 hover:text-accent md:flex" onClick={() => openStep(next)}>{skippingCast ? "Skip to" : "Next ·"} {steps[next-1].label} <ChevronRight className="h-3.5 w-3.5" /></button>}
           </nav>
         </div>
       </header>
       <main className="workspace pb-12 pt-5">
         <h1 className="sr-only">{project.name}</h1>
-        {(active === 3 || active === 4) && hasEarlierPlanMedia(scenes) && (
+        {(active === stage.plan || active === stage.generate) && hasEarlierPlanMedia(scenes) && (
           <p className="mb-3 rounded-lg border border-white/10 bg-surface-1 px-3 py-2 text-sm text-zinc-300">
             These shots were restored from an earlier edit. Check the current prompts before regenerating, as some describe different shots.
           </p>
         )}
         <Cell
-          step={1}
+          step={stage.song}
           title="Song"
           subtitle={song ? `${song.title}${song.artist ? " · " + song.artist : ""}` : "Upload an audio file to analyze the track"}
           status={songStatus}
-          expanded={active === 1}
+          expanded={active === stage.song}
           badge={
             <span className="flex items-center gap-2">
               {song?.status === "ready" && song.bpm != null && (
@@ -224,64 +230,65 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
         </Cell>
 
         <Cell
-          step={2}
-          title="Characters"
-          subtitle={characters.length ? `${characters.length} character${characters.length > 1 ? "s" : ""} defined` : "Define recurring characters for visual consistency"}
-          status={charactersStatus}
-          expanded={active === 2}
-          optional
-        >
-          <StepCharactersCell project={project} characters={characters} song={song} archive={archivedPortraits(project.id, jobs)} onDirtyChange={setCastDrafts} />
-        </Cell>
-
-        <Cell
-          step={3}
+          step={stage.plan}
           title="Scene plan"
           subtitle={songStatus !== "complete" ? "Add and analyze your song to unlock scene planning" : "Set the pace, then review each shot"}
           status={planStatus}
-          expanded={active === 3}
+          expanded={active === stage.plan}
           badge={costs && (costs.by_type.llm_plan || costs.by_type.llm_expand) ? (
             <span className="text-[10px] text-green-400/80 font-mono">
               {fmtCost((costs.by_type.llm_plan || 0) + (costs.by_type.llm_expand || 0))}
             </span>
           ) : undefined}
         >
-          <StepPlanCell externalDrafts={sceneDrafts || defaultDrafts} castDrafts={castDrafts} project={project} song={song} scenes={scenes} onDirtyChange={setPlanDrafts} onOpenScene={id => { setTargetScene({ id }); openStep(4); }}
+          <StepPlanCell externalDrafts={sceneDrafts || defaultDrafts} castDrafts={castDrafts} project={project} song={song} scenes={scenes} onDirtyChange={setPlanDrafts} onOpenScene={id => { setTargetScene({ id }); openStep(stage.generate); }}
             versions={versionOptions} newVersionRequest={newVersionRequest} onBusyChange={setPlanBusy} />
         </Cell>
 
         <Cell
-          step={4}
+          step={stage.characters}
+          title="Characters"
+          subtitle={characters.length ? `${characters.length} character${characters.length > 1 ? "s" : ""} defined` : "Add portraits for recurring characters in your plan"}
+          status={charactersStatus}
+          expanded={active === stage.characters}
+          optional
+        >
+          <StepCharactersCell project={project} characters={characters} song={song} archive={archivedPortraits(project.id, jobs)}
+            planBusy={planBusy || !!project.scene_plan_claim} planDrafts={planDrafts || sceneDrafts} onDirtyChange={setCastDrafts} />
+        </Cell>
+
+        <Cell
+          step={stage.generate}
           title="Generate"
           subtitle={scenes.length
-            ? `${scenes.filter(s => s.status === "done" && !s.video_timing_stale).length} of ${scenes.length} complete`
+            ? `${completedVideos} of ${scenes.length} complete`
             : "Generate images and videos per scene"}
           status={generateStatus}
-          expanded={active === 4}
+          expanded={active === stage.generate}
           badge={costs && costs.by_type.video ? (
             <span className="text-[10px] text-green-400/80 font-mono">
               {fmtCost((costs.by_type.video || 0) + (costs.by_type.image || 0))}
             </span>
           ) : undefined}
         >
-          <StepGenerateCell active={active === 4} targetScene={targetScene} project={project} scenes={scenes} jobs={jobs} costs={costs} onDirtyChange={setSceneDrafts} />
+          <StepGenerateCell active={active === stage.generate} targetScene={targetScene} project={project} scenes={scenes} jobs={jobs} costs={costs} onDirtyChange={setSceneDrafts} />
         </Cell>
 
         <Cell
-          step={5}
+          step={stage.export}
           title="Export"
           subtitle={overlappingCuts ? "Overlapping takes can be downloaded individually in Generate Scenes" : hasContiguousOpening ? "Stitch scenes with audio and export the finished video" : "Finish the first scene’s video to unlock a preview export"}
           status={assembleStatus}
-          expanded={active === 5}
+          expanded={active === stage.export}
         >
           <StepAssembleCell project={project} scenes={scenes} song={song} costs={costs} />
         </Cell>
 
         {next && <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
-          {active === 1 && !characters.length && planStatus !== "locked" && <button className="studio-button" onClick={() => openStep(3)}>Skip characters</button>}
-          <button className="studio-primary" onClick={() => openStep(next)}>{active === 2 && !characters.length ? "Skip to" : "Continue to"} {stepLabels[next-1]} <ChevronRight className="h-4 w-4" /></button>
+          {active === stage.plan && !characters.length && <button className="studio-button" onClick={() => openStep(stage.generate)}>Skip characters</button>}
+          <button className="studio-primary" onClick={() => openStep(next)}>{skippingCast ? "Skip to" : "Continue to"} {steps[next-1].label} <ChevronRight className="h-4 w-4" /></button>
         </div>}
-        {active === 4 && !next && <p className="mt-4 text-right text-xs text-zinc-400">{lockedNote[4]}.</p>}
+        {active === stage.generate && !next && <p className="mt-4 text-right text-xs text-zinc-400">{steps[stage.export - 1].lockedNote}.</p>}
       </main>
 
       {showEditProject && (

@@ -153,7 +153,8 @@ def models(api: Studio, kind: Literal["video", "image", "llm"] = "video", search
             service = model.get("provider", "openrouter")
             if provider is None or provider.casefold() == service:
                 results.append({"id": key, "provider": service, **pick(model, "name", "role", "max_reference_images",
-                                "price_per_image", "billing", "input_per_million", "output_per_million", "note")})
+                                "price_per_image", "billing", "input_per_million", "output_per_million",
+                                "reasoning_efforts", "default_effort", "note")})
             continue
         for route in model["routes"]:
             if driven and route.get("audioRole") != "drive":

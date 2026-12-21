@@ -1,4 +1,4 @@
-"""OpenRouter API client — covers video, image, audio, and LLM calls."""
+"""Generation entry points. Route ChatGPT choices before building OpenRouter requests."""
 
 import asyncio
 import base64
@@ -11,6 +11,7 @@ from typing import Optional
 from urllib.parse import urlparse
 from app.config import IMAGE_MODELS, OPENROUTER_BASE, assistant_model_id, settings
 from app.services.image_models import check_image_references, image_extension
+from app.services import chatgpt
 from app.services.provider_io import log_provider, RemoteJobFailedError, download_result, retry_delay
 
 
@@ -56,6 +57,9 @@ def consume_chat_billing(
     _last_chat_billing.set(None)
     if not snapshot:
         return fallback_cost, fallback_detail, None, None
+    if snapshot.get("provider") == "codex":
+        return (0.0, f"{snapshot['model']} · ChatGPT plan", snapshot.get("generation_id"),
+                json.dumps(snapshot, ensure_ascii=False))
     usage = snapshot.get("usage") if isinstance(snapshot.get("usage"), dict) else {}
     raw_cost = usage.get("cost")
     cost = (
@@ -76,6 +80,10 @@ def consume_chat_billing(
     )
 
 
+def chat_provider(request_json: str | None) -> str:
+    return "codex" if request_json and json.loads(request_json).get("provider") == "codex" else "openrouter"
+
+
 def _headers() -> dict:
     return {
         "Authorization": f"Bearer {settings.openrouter_api_key}",
@@ -93,6 +101,11 @@ async def chat(messages: list, model: Optional[str] = None, json_mode: bool = Fa
     can produce 50KB+ JSON responses that take 60-120s on slower models."""
     _last_chat_billing.set(None)
     model = assistant_model_id(settings.default_llm_model if model is None else model)
+    if model.startswith("codex/"):
+        text, identifier = await chatgpt.chat(model, messages, json_mode, timeout)
+        _last_chat_billing.set({"provider": "codex", "model": model, "generation_id": identifier,
+                                "billing": "plan"})
+        return text
     payload: dict = {"model": model, "messages": messages}
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
@@ -179,6 +192,12 @@ async def generate_image(
     model_cfg = IMAGE_MODELS.get(model_key)
     if not model_cfg or model_cfg.get("available") is False:
         raise ValueError(f"Image model '{model_key}' is unavailable. Choose an available image model.")
+    if model_cfg["provider"] == "codex":
+        paths = reference_image_paths or []
+        await asyncio.to_thread(check_image_references, model_cfg, paths)
+        guides = await asyncio.to_thread(lambda: [_data_url_from_path(p) for p in paths])
+        data, identifier, usage = await chatgpt.image(prompt, guides, aspect_ratio)
+        return ImageGenerationResult(data, None, identifier, usage)
     payload = await asyncio.to_thread(_image_payload, prompt, model_cfg, reference_image_paths or [], aspect_ratio)
     async with httpx.AsyncClient(timeout=300) as client:
         r = await client.post(

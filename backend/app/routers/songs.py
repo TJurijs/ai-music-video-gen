@@ -2,13 +2,17 @@ import os
 import json
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
-from app.config import AssistantModel
+from app.config import AssistantModel, settings
 from app.database import get_session, engine
-from app.models import Song, Project, GenerationJob
+from app.models import Song, Project, GenerationJob, Scene
 from app.services import pricing
+from app.services.lyrics import align_lyrics, words_in_range
+from app.services.vocal_timing import TimingMode
 from app.services.media_files import (
     AUDIO_EXTENSIONS,
     MAX_AUDIO_UPLOAD_BYTES,
@@ -22,6 +26,22 @@ from app.services.media_files import (
 from app.services.urls import to_storage_url
 
 router = APIRouter()
+MAX_LYRICS = 20000
+
+
+class LyricsUpdate(BaseModel):
+    lyrics: str = Field(min_length=1, max_length=MAX_LYRICS)
+    previous_lyrics: str | None
+
+
+def _clean_lyrics(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _apply_word_timings(db: Session, song: Song, words: list[dict]) -> None:
+    song.transcription_json = json.dumps(words, ensure_ascii=False)
+    for scene in db.exec(select(Scene).where(Scene.project_id == song.project_id)).all():
+        scene.lyrics_segment = words_in_range(words, scene.audio_start, scene.audio_end)
 
 
 def _song_payload(song: Song) -> dict:
@@ -55,6 +75,7 @@ async def upload_song(
     artist: str = "",
     db: Session = Depends(get_session),
     llm_model: AssistantModel | None = None,
+    timing: TimingMode = "scribe",
 ):
     project = db.get(Project, project_id)
     if not project:
@@ -95,7 +116,7 @@ async def upload_song(
         ) from exc
     db.refresh(song)
 
-    background_tasks.add_task(_analyze_song_bg, song.id, llm_model)
+    background_tasks.add_task(_analyze_song_bg, song.id, llm_model, timing)
     return _song_payload(song)
 
 
@@ -107,27 +128,64 @@ def get_song(song_id: int, db: Session = Depends(get_session)):
     return _song_payload(song)
 
 
+@router.patch("/{song_id}/lyrics")
+def update_lyrics(song_id: int, body: LyricsUpdate, db: Session = Depends(get_session)):
+    """Save corrected lyrics and matching scene excerpts as one local edit."""
+    song = db.get(Song, song_id)
+    if not song:
+        raise HTTPException(404, "Song not found")
+    if song.status != "ready":
+        raise HTTPException(409, "Wait for song analysis to finish before editing lyrics.")
+    if body.previous_lyrics != song.lyrics:
+        raise HTTPException(409, "Lyrics changed in another window. Refresh before editing again.")
+    lyrics = _clean_lyrics(body.lyrics)
+    if not lyrics:
+        raise HTTPException(422, "Enter lyrics before saving.")
+    try:
+        words = align_lyrics(json.loads(song.transcription_json or "[]"), lyrics)
+    except (TypeError, KeyError, json.JSONDecodeError) as exc:
+        raise HTTPException(422, "Could not read the saved word timings.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if words:
+        _apply_word_timings(db, song, words)
+    song.lyrics = lyrics
+    db.commit()
+    db.refresh(song)
+    return _song_payload(song)
+
+
 @router.post("/{song_id}/analyze", status_code=202)
 async def retry_song_analysis(
     song_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_session),
     llm_model: AssistantModel | None = None,
+    timing: TimingMode = "scribe",
+    vocals_only: bool = False,
+    keep_lyrics: bool = False,
 ):
     song = db.get(Song, song_id)
     if not song:
         raise HTTPException(404, "Song not found")
     if song.status in ("pending", "analyzing"):
         raise HTTPException(409, "Song analysis is already running")
+    if vocals_only and (song.status != "ready" or not song.duration or not settings.fal_api_key):
+        raise HTTPException(409, "A ready song and a fal connection are required for word timing.")
     if not song.file_path or not os.path.isfile(song.file_path):
         raise HTTPException(
             400, "Audio file unavailable. Remove this song and upload a saved copy.",
         )
-    song.status = "pending"
-    song.error_message = None
-    db.add(song)
+    claim = db.execute(update(Song).where(Song.id == song_id, Song.status == song.status)
+                       .values(status="pending", error_message=None))
+    if claim.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Song analysis is already running")
     db.commit()
-    background_tasks.add_task(_analyze_song_bg, song.id, llm_model)
+    if vocals_only:
+        background_tasks.add_task(_refresh_vocals_bg, song.id, timing, keep_lyrics)
+    else:
+        background_tasks.add_task(_analyze_song_bg, song.id, llm_model, timing)
     return {
         "message": "Song analysis queued",
         "song_id": song.id,
@@ -152,7 +210,47 @@ def delete_song(song_id: int, db: Session = Depends(get_session)):
 # Background tasks
 # ---------------------------------------------------------------------------
 
-async def _analyze_song_bg(song_id: int, llm_model: str | None = None):
+def _record_transcription(db: Session, song: Song, provider: str, method: str):
+    cost, detail = pricing.transcription_cost(song.duration, method)
+    db.add(GenerationJob(
+        project_id=song.project_id, job_type="transcription", provider=provider,
+        status="completed", cost_usd=cost, cost_detail=detail, completed_at=datetime.utcnow(),
+    ))
+
+
+async def _refresh_vocals_bg(song_id: int, timing: TimingMode, keep_lyrics: bool):
+    """Re-detect words without re-running beats, theme analysis, or video work."""
+    from app.services.audio_analysis import _transcribe
+    with Session(engine) as db:
+        song = db.get(Song, song_id)
+        if not song or song.status != "pending":
+            return
+        song.status = "analyzing"
+        db.commit()
+        try:
+            words, text, method = await _transcribe(song.file_path, song.duration, timing)
+            if method == "openrouter":
+                raise ValueError("Connect fal for word timing.")
+            _record_transcription(db, song, "fal", method)
+            db.commit()
+            if not words:
+                raise ValueError("No timed vocals were detected.")
+            if keep_lyrics and song.lyrics:
+                words = align_lyrics(words, song.lyrics)
+            else:
+                song.lyrics = text
+            _apply_word_timings(db, song, words)
+            song.error_message = None
+        except Exception as exc:
+            db.rollback()
+            problem = (str(exc)[:300] if isinstance(exc, ValueError)
+                       else "Vocal detection failed. Check fal job status before retrying.")
+            song.error_message = f"Previous lyrics and timing kept. {problem}"
+        song.status = "ready"
+        db.commit()
+
+
+async def _analyze_song_bg(song_id: int, llm_model: str | None = None, timing: TimingMode = "scribe"):
     from app.services.audio_analysis import analyze_song
     with Session(engine) as db:
         song = db.get(Song, song_id)
@@ -165,13 +263,14 @@ async def _analyze_song_bg(song_id: int, llm_model: str | None = None):
             song.lyrics = song.lyrics.split("\n\n[Analysis error:", 1)[0] or None
         db.add(song); db.commit()
         try:
-            result = await analyze_song(song.file_path, song.lyrics)
+            result = await analyze_song(song.file_path, song.lyrics, timing)
             song.duration = result["duration"]
             song.bpm = result["bpm"]
             song.key = result["key"]
             song.beats_json = json.dumps(result["beats"])
             song.sections_json = json.dumps(result["sections"])
-            song.transcription_json = json.dumps(result["transcription"])
+            if result["transcription"]:
+                _apply_word_timings(db, song, result["transcription"])
             if result["lyrics"]:
                 song.lyrics = result["lyrics"]
             song.status = "ready"
@@ -180,13 +279,7 @@ async def _analyze_song_bg(song_id: int, llm_model: str | None = None):
             # Record provider cost only when an API actually transcribed it.
             transcription_provider = result.get("transcription_provider")
             if transcription_provider in ("fal", "openrouter"):
-                cost, detail = pricing.transcription_cost(result["duration"])
-                db.add(GenerationJob(
-                    project_id=song.project_id, job_type="transcription",
-                    provider=transcription_provider, status="completed",
-                    cost_usd=cost, cost_detail=detail,
-                    completed_at=datetime.utcnow(),
-                ))
+                _record_transcription(db, song, transcription_provider, result["transcription_method"])
 
             # Theme analysis — best-effort, don't fail the song if this errors
             if song.lyrics:
@@ -202,7 +295,7 @@ async def _analyze_song_bg(song_id: int, llm_model: str | None = None):
                     )
                     db.add(GenerationJob(
                         project_id=song.project_id, job_type="llm_theme",
-                        provider="openrouter", status="completed",
+                        provider=openrouter.chat_provider(request_json), status="completed",
                         cost_usd=tcost, cost_detail=tdetail,
                         external_id=external_id, request_json=request_json,
                         completed_at=datetime.utcnow(),
@@ -218,7 +311,7 @@ async def _analyze_song_bg(song_id: int, llm_model: str | None = None):
                         db.add(GenerationJob(
                             project_id=song.project_id,
                             job_type="llm_theme",
-                            provider="openrouter",
+                            provider=openrouter.chat_provider(request_json),
                             status="failed",
                             cost_usd=tcost,
                             cost_detail=f"{tdetail} · response could not be used",

@@ -1,4 +1,4 @@
-import { imageEstimate } from "@/lib/imageModels";
+import { imagePriceLabel } from "@/lib/imageModels";
 import type { ModelsConfig } from "@/lib/types";
 import { videoCapabilityRoutes, videoProviderLabel } from "@/lib/videoModels";
 
@@ -40,12 +40,12 @@ export function ImageModelOptions({ models, selected, defaultKey, price }: Props
   const inherited = active.find(([key]) => key === defaultKey)?.[1];
   return <>
     {defaultKey != null && <option value="default" disabled={!inherited}>
-      Default · {inherited?.name ?? (defaultKey ? defaultKey + " · retired" : "Choose in Defaults")}
+      Default · {inherited?.name ?? (defaultKey ? models.image[defaultKey]?.unavailable_reason || defaultKey + " · retired" : "Choose in Defaults")}
     </option>}
     {selected !== "default" && !active.some(([key]) => key === selected) &&
-      <option value={selected} disabled>{selected} · retired</option>}
+      <option value={selected} disabled>{models.image[selected]?.unavailable_reason || selected + " · retired"}</option>}
     {active.map(([key, m]) => <option key={key} value={key}>
-      {m.name}{price && " · ~$" + imageEstimate(m)}{m.role && " · " + m.role}
+      {m.name}{price && " · " + imagePriceLabel(m)}{m.role && " · " + m.role}
     </option>)}
   </>;
 }

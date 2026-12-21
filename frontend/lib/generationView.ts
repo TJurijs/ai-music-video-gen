@@ -4,7 +4,7 @@ import { audioUsesFirstFrame, usesSongAudio, videoCapabilities } from "./videoMo
 import { visualReferenceReadiness, videoVisualReferences } from "./visualReferenceReadiness";
 import { videoPromptReferenceIssue } from "./videoPromptReferences";
 
-export type SceneFilter = "all" | "attention" | "running" | "stills" | "videos" | "complete";
+export type SceneFilter = "all" | "attention" | "running" | "stills" | "videos" | "updated" | "complete";
 
 export function singleGenerationForce(scene: Scene, phase: "image" | "video" | "all", requested: boolean, resuming: boolean): boolean {
   if (resuming && phase !== "image") return false;
@@ -13,6 +13,43 @@ export function singleGenerationForce(scene: Scene, phase: "image" | "video" | "
 
 export function isSceneBusy(scene: Scene): boolean {
   return !!scene.generation_run_id || ["generating_image", "generating_video"].includes(scene.status);
+}
+
+// A playable take can still predate edits. Keep this separate from timing
+// errors and from unfinished work, so normal batches never replace it.
+export function hasVideoUpdates(scene: Scene): boolean {
+  if (scene.status !== "done" || scene.video_timing_stale || isSceneBusy(scene)) return false;
+  const take = scene.assets?.find(asset => asset.asset_type === "video" && asset.is_active);
+  if (!take || take.model_used === "uploaded") return false;
+
+  // Older takes have no prompt snapshot. Compare the active revision with
+  // the last saved prompt before the take, including edits reverted by typing.
+  const versions = scene.prompt_versions?.filter(v => v.prompt_type === "video") ?? [];
+  const current = versions.find(v => v.is_active);
+  if (current && current.created_at > take.created_at) {
+    const previous = versions.filter(v => v.created_at <= take.created_at)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    if (current.text.trim() !== previous?.text.trim()) return true;
+  }
+  if (!take.metadata_json) return false;
+  try {
+    const recorded = JSON.parse(take.metadata_json);
+    if (typeof recorded?.target_end_frame_used === "boolean" &&
+        recorded.target_end_frame_used !== !!(scene.target_end_frame_url || scene.target_end_frame_path)) return true;
+    if (recorded?.target_end_frame_path && scene.target_end_frame_path &&
+        recorded.target_end_frame_path !== scene.target_end_frame_path) return true;
+    if (recorded?.reference_mode === "frame" && !recorded.chained_from && !scene.chain_from_prev) {
+      const first = scene.assets?.find(asset => asset.asset_type === "image" && asset.is_active);
+      if (first && first.created_at > take.created_at) return true;
+    }
+  } catch {
+    // Historical uploads may have incomplete provider metadata.
+  }
+  return false;
+}
+
+export function isVideoComplete(scene: Scene): boolean {
+  return scene.status === "done" && !scene.video_timing_stale && !isSceneBusy(scene) && !hasVideoUpdates(scene);
 }
 
 export function hasResumableVideoJob(jobs: GenerationJob[]): boolean {
@@ -77,7 +114,8 @@ export function generationView(project: Project, models: ModelsConfig | undefine
   }
   const running = scenes.filter(isSceneBusy);
   const idle = scenes.filter((scene) => !isSceneBusy(scene));
-  const complete = idle.filter((scene) => scene.status === "done" && !scene.video_timing_stale);
+  const complete = idle.filter(isVideoComplete);
+  const updated = idle.filter(hasVideoUpdates);
   // Preserve successful videos and never enqueue a second task for a claimed scene.
   const unfinished = idle.filter((scene) => scene.video_timing_stale || (!scene.video_url && scene.status !== "done"));
   const missingStills = unfinished.filter((scene) => {
@@ -105,5 +143,5 @@ export function generationView(project: Project, models: ModelsConfig | undefine
     || ["error", "cancelled"].includes(scene.status) || hasResumableVideoJob(jobsByScene.get(scene.id) || []));
   const videos = idle.filter((scene) => hasResumableVideoJob(jobsByScene.get(scene.id) || [])
     || ((scene.video_timing_stale || (!scene.video_url && scene.status !== "done")) && videoReadinessReason(scene, project, models) === null));
-  return { scenes, running, attention, complete, stills, videos, jobsByScene };
+  return { scenes, running, attention, complete, updated, stills, videos, jobsByScene };
 }

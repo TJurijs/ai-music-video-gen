@@ -3,12 +3,12 @@ import AssistantPicker, { useAssistant } from "@/components/studio/AssistantPick
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Image as ImageIcon, Video, Square, Trash2, Link2, Download, Wand2, Loader2, X, Users, ImageOff, AlertCircle, MoreHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { imageEstimate } from "@/lib/imageModels";
+import { imagePriceLabel, imageProvider } from "@/lib/imageModels";
 import { modeLabel } from "@/lib/modelComparison";
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project, Scene, Song, GenerationJob, ModelsConfig, VisualInputPurpose, VisualReferenceUsage } from "@/lib/types";
-import { hasResumableVideoJob, isSceneBusy, singleGenerationForce, videoReadinessReason } from "@/lib/generationView";
+import { hasResumableVideoJob, hasVideoUpdates, isSceneBusy, singleGenerationForce, videoReadinessReason } from "@/lib/generationView";
 import { implicitReferenceCharacters, videoVisualReferences } from "@/lib/visualReferenceReadiness";
 import Lightbox from "../../Lightbox";
 import ScenePreview from "./ScenePreview";
@@ -148,6 +148,7 @@ export default function SceneGenRow({
   // generating_* hides Stop and leaves the generation buttons incorrectly live.
   const hasGenerationClaim = !!scene.generation_run_id;
   const isRunning = isSceneBusy(scene);
+  const updated = hasVideoUpdates(scene);
   const hasImage = !!scene.reference_image_url;
   const hasVideo = !!scene.video_url;
   const imageAssets = scene.assets?.filter((a) => a.asset_type === "image") || [];
@@ -204,8 +205,6 @@ export default function SceneGenRow({
 
   const activeVideoAsset = videoAssets.find((a) => a.is_active);
   // Pull the recorded provider from the active video asset's metadata_json.
-  // v1 always writes "openrouter"; the field stays for forward compatibility
-  // and to keep historical assets rendering correctly.
   const renderedVideoProvider = (() => {
     if (!activeVideoAsset?.metadata_json || activeVideoAsset.model_used === "uploaded") return null;
     try {
@@ -253,7 +252,7 @@ export default function SceneGenRow({
         title: item.resuming ? `Resume video for scene #${scene.order}?` : `${force ? "Generate a new" : "Generate"} ${phase === "image" ? "still" : "video"} for scene #${scene.order}?`,
         message: [
           item.resuming ? null : phase === "image"
-            ? [stillModel?.name, "OpenRouter", stillCount + " guide images"].filter(Boolean).join(" · ")
+            ? [stillModel?.name, imageProvider(stillModel), stillCount + " guide images"].filter(Boolean).join(" · ")
             : [videoModelCfg?.name, scene.resolution, Number((scene.audio_end-scene.audio_start).toFixed(3)) + "s", modeLabel(videoRoute)].filter(Boolean).join(" · "),
           item.resuming || phase === "image" ? null : [
             chainActive ? "Linked from scene " + (scene.order-1)
@@ -264,7 +263,7 @@ export default function SceneGenRow({
               : videoRoute.characterReferences ? videoReferenceCount + " cast / location references" : null,
             audioSyncActive ? "Song " + fmt(scene.audio_start) + "–" + fmt(scene.audio_end) : "Song at export",
           ].filter(Boolean).join(" · "),
-          "Estimated new cost " + fmtCost(item.estimated_cost) + (item.provider ? " via " + item.provider : ""),
+          item.provider === "codex" ? null : "Estimated new cost " + fmtCost(item.estimated_cost) + (item.provider ? " via " + item.provider : ""),
           item.resuming ? "Continue checking the existing provider job. A new render will not be submitted." : null,
           item.will_generate_image && phase !== "image"
             ? "A reference still will be generated first and is included in the estimate."
@@ -298,7 +297,7 @@ export default function SceneGenRow({
         <span className="text-[11px] font-mono text-zinc-400 shrink-0">
           {fmt(scene.audio_start)}–{fmt(scene.audio_end)}
         </span>
-        <StatusPill status={scene.cancel_requested ? "stopping" : hasGenerationClaim && !["generating_image", "generating_video"].includes(scene.status) ? "queued" : scene.status} />
+        <StatusPill status={scene.cancel_requested ? "stopping" : hasGenerationClaim && !["generating_image", "generating_video"].includes(scene.status) ? "queued" : updated ? "updated" : scene.status} />
         <ExpandedBadge expanded={!!scene.prompts_expanded} />
         {sceneCost > 0 && (
           <span
@@ -580,7 +579,7 @@ export default function SceneGenRow({
             <StillReferenceInputs limit={stillLimit} references={namedReferenceCharacters} sceneOrder={scene.order} addedReferenceCount={addedStillReferenceCount} />
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" disabled={actionBusy || settingsDirty || imageUnavailable} onClick={() => runSingleGeneration("image", hasImage)} className="inline-flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/15 px-3 py-2 text-xs text-blue-300 hover:bg-blue-500/25 disabled:opacity-50">
-                {scene.status === "generating_image" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}{hasImage ? "New still" : "Generate still"}{stillModel && !imageUnavailable && <span>~${imageEstimate(stillModel,stillCount)}</span>}
+                {scene.status === "generating_image" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}{hasImage ? "New still" : "Generate still"}{stillModel && !imageUnavailable && <span>{imagePriceLabel(stillModel, stillCount)}</span>}
               </button>
               <span className="text-[10px] text-zinc-500">To animate this still, choose First frame in Settings & inputs.</span>
             </div>
@@ -607,7 +606,7 @@ export default function SceneGenRow({
             catch { return "openrouter"; }
           })()}
           nextModelLabel={stillModel?.name}
-          nextProvider="openrouter"
+          nextProvider={stillModel && imageProvider(stillModel)}
           renderedResolution={null}
           nextResolution={null}
           disabled={actionBusy || settingsDirty}
@@ -646,7 +645,7 @@ export default function SceneGenRow({
           actionButton={
             chainActive ? <button className="studio-button" type="button" onClick={()=>prevScene && onNavigate(prevScene.id)} disabled={!prevScene}><Link2 className="h-3.5 w-3.5"/>Go to source · scene {prevScene?.order ?? scene.order - 1}</button>
             : <div className="flex flex-wrap gap-2"><button type="button" disabled={actionBusy || settingsDirty || imageUnavailable} onClick={() => runSingleGeneration("image", hasImage)} className="inline-flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/15 px-3 py-2 text-xs text-blue-300 hover:bg-blue-500/25 disabled:opacity-50">
-              {scene.status === "generating_image" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}{imageAssets.length > 0 ? "New still" : "Generate still"}{stillModel && !imageUnavailable && <span>~${imageEstimate(stillModel,stillCount)}</span>}
+              {scene.status === "generating_image" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}{imageAssets.length > 0 ? "New still" : "Generate still"}{stillModel && !imageUnavailable && <span>{imagePriceLabel(stillModel, stillCount)}</span>}
             </button>
             {videoRoute.firstFrame && <button className="studio-button" disabled={actionBusy || settingsDirty || resumable} type="button" onClick={()=>setPickerIntent({purpose:"first_frame",usage:"video"})}>Choose image…</button>}</div>
           }
@@ -671,6 +670,7 @@ export default function SceneGenRow({
           nextProvider={nextVideoProvider}
           nextResolution={scene.resolution}
           inputSummary={videoModelCfg && <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-white/10 bg-surface-1 p-2.5 text-xs">
+            {updated && <span className="w-full text-sky-300">This take uses earlier inputs. Regenerate to see the saved changes.</span>}
             {videoModelCfg?.accepts_video_prompt === false && <span className="text-amber-200">Still + song only. The video prompt stays saved and is skipped for this render.</span>}
             {videoRoute.lastFrame && (!videoRoute.endFrameMaxSeconds || scene.audio_end - scene.audio_start <= videoRoute.endFrameMaxSeconds) && <button type="button" className="flex items-center gap-2 text-left text-accent disabled:opacity-60" disabled={actionBusy || settingsDirty || resumable} onClick={()=>setPickerIntent({purpose:"last_frame",usage:"video"})}>
               {scene.target_end_frame_url ? <img src={scene.target_end_frame_url} className="h-9 w-16 rounded object-cover" alt="Saved target"/> : <ImageIcon className="h-4 w-4"/>}

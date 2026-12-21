@@ -18,17 +18,14 @@ export default function FrameSlot({
   // Model that produced the asset currently on display. null when nothing is
   // rendered yet — shown as "not generated yet".
   renderedWithLabel: string | null;
-  // Provider that produced the displayed asset (always "openrouter" for
-  // current renders). Pulled from the asset's metadata_json. null when
-  // missing on older entries.
+  // Provider recorded in the displayed asset metadata.
   renderedProvider?: string | null;
   // Resolution recorded on the displayed asset (e.g. "720p", "1080p").
   // Pulled from the asset's metadata_json. null when missing.
   renderedResolution?: string | null;
   // Absent if the saved model is no longer offered for new renders.
   nextModelLabel?: string;
-  // Provider the NEXT generation will route through. Always "openrouter"
-  // in v1 — kept on the prop for forward compatibility.
+  // Provider selected for the next generation.
   nextProvider?: string | null;
   // Resolution the NEXT generation will use (scene.resolution).
   nextResolution?: string | null;
@@ -77,9 +74,6 @@ export default function FrameSlot({
     );
   };
 
-  // Small provider chip. v1 always routes through OpenRouter; the chip
-  // is kept so historical assets (with provider in their metadata) still
-  // render a label, but visually distinct providers don't exist any more.
   const renderProviderChip = (provider: string | null | undefined) => {
     if (!provider) return null;
     return (
@@ -87,7 +81,7 @@ export default function FrameSlot({
         className="ml-1 align-baseline text-[8px] uppercase tracking-wide px-1 py-[1px] rounded border bg-zinc-500/15 text-zinc-400 border-zinc-500/30"
         title={`Provider: ${provider}`}
       >
-        {provider}
+        {provider === "codex" ? "ChatGPT" : provider}
       </span>
     );
   };

@@ -231,7 +231,7 @@ async def test_song_upload_preserves_audio_and_queues_analysis_once(test_engine,
         assert Path(result["file_path"]).read_bytes() == original
         assert result["file_url"]
         await tasks()
-        analysis.assert_awaited_once_with(result["id"], "test-writer")
+        analysis.assert_awaited_once_with(result["id"], "test-writer", "scribe")
         assert not db.exec(select(GenerationJob)).all()
 
 
@@ -259,7 +259,7 @@ async def test_existing_song_can_be_played_and_reanalyzed(test_engine, tmp_path,
         result = await songs_router.retry_song_analysis(song.id, tasks, db, llm_model="test-writer")
         assert result["song"]["status"] == "pending"
         await tasks()
-        analysis.assert_awaited_once_with(song.id, "test-writer")
+        analysis.assert_awaited_once_with(song.id, "test-writer", "scribe")
         assert not db.exec(select(GenerationJob)).all()
 
 

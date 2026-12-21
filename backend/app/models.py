@@ -265,6 +265,17 @@ class ScenePromptVersion(SQLModel, table=True):
     scene: Optional["Scene"] = Relationship(back_populates="prompt_versions")
 
 
+class YouTubeUpload(SQLModel, table=True):
+    """One upload per export. OAuth credentials never enter the project database."""
+    assembly_id: int = Field(primary_key=True, foreign_key="generationjob.id", ondelete="CASCADE")
+    channel_id: str
+    status: str
+    progress: int = 0
+    privacy: str
+    video_id: Optional[str] = None
+    message: Optional[str] = None
+
+
 class GenerationJob(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)

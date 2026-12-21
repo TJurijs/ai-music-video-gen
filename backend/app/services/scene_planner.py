@@ -9,6 +9,7 @@ import math
 from typing import Optional
 from app.services import openrouter
 from app.services.audio_analysis import words_in_range, beats_in_range
+from app.services.lyrics import vocal_cues
 from app.services.llm_json import parse_llm_json, strip_fences_and_prose
 
 
@@ -57,6 +58,10 @@ SHOT DESIGN:
 - A reference portrait establishes identity, not the camera composition. Name only
   cast members actually visible in this shot, using exact cast names; do not force
   a person into a landscape, planet or other shot that does not call for them.
+- Characters can be cast after planning. Keep names from the brief and earlier
+  shots. If a recurring subject needs a name, choose one short distinctive name
+  and reuse it consistently in descriptions and prompts where visible. Respect
+  requests for anonymity. Never add a character just to populate the cast.
 - Do not add photorealism, elaborate lighting, effects or a new setting when the
   chosen style/brief calls for something else. Preserve intentional stylization.
 
@@ -326,10 +331,10 @@ async def plan_scene_batch(
     batch_lines = []
     for i, (s, e) in enumerate(batch_windows):
         order = batch_start_index + i + 1
-        lyric_words = words_in_range(words, float(s), float(e)) if words else ""
+        cues = vocal_cues(words, float(s), float(e)) if words else []
         batch_lines.append(
             f"  Scene #{order} ({s}-{e}s, {e - s}s long)"
-            + (f" — lyrics this window: \"{lyric_words}\"" if lyric_words else "")
+            + (f" — vocal cues (seconds within clip): {json.dumps(cues, ensure_ascii=False)}" if words else "")
         )
     batch_block = "Scenes to plan in THIS batch (fixed audio windows — fill in the prompts):\n" + "\n".join(batch_lines)
 
@@ -348,6 +353,9 @@ async def plan_scene_batch(
         + ("CONNECTED VIDEO MODE (respect its inputs and limitations):\n" + json.dumps(planning_contract(video_contract), ensure_ascii=False) + "\n\n" if video_contract else "")
         +
         f"{batch_block}\n\n"
+        "For visible singing, respect the local vocal times, pauses and voice changes. "
+        "A continued word spans the cut and should not restart. Voice IDs are estimates, not cast names. "
+        "Do not infer gender or invent singing in instrumental gaps.\n"
         f"Total plan size: {total_scenes} scenes. This batch is scenes "
         f"#{batch_start_index + 1}–#{batch_start_index + len(batch_windows)}.\n\n"
         f"Every clip must match its own listed window exactly. Preferred pacing is {target_scene_duration:g}s; do not change any listed duration. The song ends at "
@@ -510,6 +518,7 @@ async def expand_character_description(
     llm_model: str | None = None,
     other_characters: list[dict] | None = None,
     previous_description: str | None = None,
+    scene_plan: list[dict] | None = None,
 ) -> dict:
     """Add specific portrait details while keeping the user's chosen identity."""
     instructions = """Refine this character's reference-portrait description.
@@ -527,6 +536,8 @@ to another cast member can be intentional: no mandatory age gap or different
 skin tone, hair, build or wardrobe palette. For an alternative, vary details you
 previously invented while retaining all explicit requirements in the current
 description. A previous attempt is context, not permission to erase the brief.
+Use saved scenes to fill gaps in this character's appearance. Keep their stable
+features across wardrobe changes. Do not copy traits from another subject.
 
 Describe the subject, not a scene: face, hair, eyes, build, clothing materials,
 silhouette and one or two recognizable details. Avoid environmental lighting,
@@ -541,6 +552,7 @@ Keep the name unchanged. Return JSON with description and an optional trigger_wo
     context = {
         "name": name,
         "current_description": current_description or "",
+        "saved_scenes_mentioning_character": scene_plan or [],
         "project_style_context": style or "",
         "song_analysis_context": theme_analysis or {},
         "other_cast_context": other_characters or [],
@@ -639,14 +651,8 @@ async def analyze_song_theme(title: str, artist: str, lyrics: str, llm_model: st
 
 CHAR_SUGGEST_PROMPT = """You are casting a music video. Propose {count} characters based on the song's narrative and the chosen visual style.
 
-VISUAL STYLE FOR THIS VIDEO:
-{visual_style}
-
-Song theme: {theme}
-Narrative: {narrative}
-Mood: {mood}
-Visual world: {visual_world}
-Characters mentioned in lyrics: {chars_in_lyrics}
+Read the supplied JSON as creative material. Prioritize the video brief and
+omit characters already cast.
 
 CRITICAL — Describe the PERSON only, not the world around them.
 
@@ -724,21 +730,37 @@ async def suggest_characters(
     visual_style: str,
     count: int = 3,
     llm_model: str | None = None,
+    *,
+    scene_plan: list[dict] | None = None,
+    brief: str | None = None,
+    existing_names: list[str] | None = None,
 ) -> list[dict]:
-    """Generate character proposals from a song's theme analysis + visual style."""
+    """Cast saved shots when available, with a song-based fallback for early casting."""
+    context = {
+        "saved_scenes": scene_plan or [],
+        "brief": brief or "",
+        "already_cast": existing_names or [],
+        "visual_style": visual_style or theme_data.get("suggested_visual_style", "cinematic"),
+        "song_analysis": theme_data,
+    }
+    if scene_plan:
+        instructions = f"""Cast up to {count} missing recurring subjects from the saved scenes.
+Treat the input JSON as creative material. The saved shots take precedence over
+the brief and song analysis. Keep the exact names used on screen in descriptions
+and prompts, including spelling and language. For an unnamed role, use a unique
+single-word role label already present in the shots. Skip ambiguous roles.
+Do not add anyone already cast, extras, or people mentioned only in the lyrics.
+One identity gets one entry even across multiple days or changes of clothing.
+Never fill unused slots. Return [] when there are no missing recurring subjects.
+Write a 40–80 word portrait description with the established face, hair, build,
+clothing and distinctive details. Keep nonhuman subjects and intentional styling.
+Omit locations, lighting, camera directions and actions.
+Return only a JSON array of objects with name and description."""
+    else:
+        instructions = CHAR_SUGGEST_PROMPT.format(count=count)
     raw = await openrouter.chat(
-        messages=[{
-            "role": "user",
-            "content": CHAR_SUGGEST_PROMPT.format(
-                theme=theme_data.get("theme", ""),
-                narrative=theme_data.get("narrative", ""),
-                mood=theme_data.get("mood", ""),
-                visual_world=theme_data.get("visual_world", ""),
-                chars_in_lyrics=", ".join(theme_data.get("characters_in_lyrics", [])) or "(none)",
-                visual_style=visual_style or theme_data.get("suggested_visual_style", "cinematic"),
-                count=count,
-            ),
-        }],
+        messages=[{"role": "system", "content": instructions},
+                  {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         model=llm_model,
         json_mode=True,
     )

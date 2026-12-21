@@ -2,6 +2,8 @@ from typing import Annotated
 from pydantic import AfterValidator, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 import os
+from app.services.local_credentials import ProviderSettings
+from app.services import chatgpt
 
 # Resolve project root: .../musicvideo/  (one level up from backend/)
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -205,7 +207,7 @@ def video_durations(model_cfg: dict, audio_sync_enabled: bool = False) -> list[i
     return model_cfg.get("durations") or []
 
 
-# All stills use OpenRouter POST /images. Token prices are planning estimates.
+# OpenRouter POST /images. Token prices are planning estimates.
 # See tests/fixtures/openrouter_images_2026_12_18.json for provider limits.
 IMAGE_MODELS = {
     "nano-banana-3": {
@@ -241,6 +243,15 @@ for _image in IMAGE_MODELS.values():
     _image["supports_reference_images"] = bool(_image.get("max_reference_images"))
     _image["contract_verified_at"] = "2026-12-18"
 
+IMAGE_MODELS[chatgpt.IMAGE_KEY] = {
+    "name": "ChatGPT Images", "provider": "codex", "model_id": chatgpt.IMAGE_KEY,
+    "route": "image-tool", "billing": "plan", "price_per_image": 0.0,
+    "supports_reference_images": True, "max_reference_images": 8,
+    "role": "Stills and portraits",
+    "note": "Use your ChatGPT plan for one image with up to eight guides in Studio. "
+            "The requested aspect ratio is guidance. Check the framing before animation.",
+}
+
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 
 
@@ -263,6 +274,9 @@ LLM_MODELS = {
 
 def assistant_model_id(value: str) -> str:
     """Accept an active catalog key or its exact provider ID for an explicit request."""
+    if value.startswith("codex/"):
+        chatgpt.parse_choice(value, chatgpt.saved())
+        return value
     for key, model in LLM_MODELS.items():
         if value in (key, model["model_id"]):
             return model["model_id"]
@@ -273,3 +287,4 @@ AssistantModel = Annotated[str, AfterValidator(assistant_model_id)]
 
 # Validate environment defaults only after all three catalogs are defined.
 settings = Settings()
+provider_settings = ProviderSettings(settings)

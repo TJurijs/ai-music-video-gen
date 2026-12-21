@@ -3,7 +3,7 @@
 Music Video Studio is a local-first workflow for turning a song into a planned,
 generated, and assembled music video:
 
-`song -> analysis -> characters -> scene plan -> image/video clips -> final MP4`
+`song -> analysis -> scene plan -> optional characters -> image/video clips -> final MP4`
 
 The backend is FastAPI + SQLModel + SQLite. The frontend is Next.js 16,
 React 19, TypeScript, React Query, and Tailwind. ffmpeg/ffprobe validate and
@@ -16,13 +16,11 @@ Prerequisites:
 - Python 3.11+
 - Node.js 20.9+
 - ffmpeg and ffprobe on `PATH`
-- API keys for the providers you use
+- API keys for the providers you use, or a local Codex sign-in for ChatGPT writing and images
 
 On Windows:
 
 ```powershell
-Copy-Item backend/.env.example backend/.env
-# Fill in backend/.env, then:
 ./start.ps1
 ```
 
@@ -32,8 +30,6 @@ in one terminal and stop together with Ctrl+C.
 On macOS/Linux:
 
 ```bash
-cp backend/.env.example backend/.env
-# Fill in backend/.env, then:
 ./start.sh
 ```
 
@@ -70,36 +66,122 @@ the inspection-only mode, and how to set a render budget.
 
 ## Configuration
 
-Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`.
+Open **Connections** in the Projects or studio header to add, replace or remove
+OpenRouter and fal API keys. Saved keys take effect for new requests across
+projects. Removing a local override restores the environment key if one exists.
+The screen reports configuration only. It doesn't test provider balances.
+
+### ChatGPT via Codex
+
+1. Sign in with ChatGPT in Codex. The Windows launcher detects the desktop
+   app automatically. If you use the [Codex CLI](https://developers.openai.com/codex/cli/),
+   run `codex login` and choose **Sign in with ChatGPT**. Restart Studio after
+   installing Codex.
+2. Select **Connections → Connect ChatGPT**. This checks the sign-in and
+   reads the available models without starting a generation. Use **Refresh
+   models** after switching accounts or updating Codex.
+3. In **Scene plan**, choose a ChatGPT assistant and reasoning level. Other
+   writing tools for the same plan on this device use that choice too.
+   Choose **ChatGPT Images** separately in **Defaults**, on a portrait,
+   for a scene still, or under **Add image**.
+
+Studio uses the [Codex app server](https://developers.openai.com/codex/app-server)
+over local standard input/output. Each request starts a new ephemeral thread
+and sends the relevant prompt, lyrics and selected images to ChatGPT. Existing
+chat history stays separate. Codex manages [authentication](https://developers.openai.com/codex/auth).
+Studio saves only model information and the last check time. Disconnecting
+removes those settings and leaves the CLI signed in.
+
+ChatGPT plan usage and limits apply. Studio tracks this usage separately from
+API dollar estimates. A failed ChatGPT request never retries through OpenRouter.
+Transcription and video generation keep their own providers.
+
+### Local storage and provider keys
+
+Credentials belong to the OS user running the local backend. They are separate
+from the repository, project data and video exports. Windows uses current-user
+DPAPI under `%LOCALAPPDATA%\MusicVideoStudio`. On macOS/Linux the backend uses
+unencrypted files with mode 0600 under `$XDG_CONFIG_HOME/music-video-studio`
+(default `~/.config/music-video-studio`). Keep these directories private.
+Clones running under the same OS user on the same machine share this configuration.
+
+Alternatively copy [`backend/.env.example`](backend/.env.example) to `backend/.env`.
+Restart the backend after editing environment variables.
 
 | Variable | Required for |
 |---|---|
-| `OPENROUTER_API_KEY` | LLM planning, image generation, and OpenRouter video routes |
+| `OPENROUTER_API_KEY` | OpenRouter assistants, images, transcription fallback and video routes |
 | `FAL_API_KEY` | fal video/audio-reference routes and word-level transcription |
 | `STORAGE_DIR` | Optional generated-media location |
 | `PUBLIC_BASE_URL` | Optional backend URL used in asset links |
 
 Open **Models** from Projects or the studio header. Select the inputs you
 need together to see compatible provider modes. The [model guide](docs/MODEL_CATALOG.md)
-covers all nine video models, three image models and three planning assistants.
+covers the video, image and planning options, including the optional ChatGPT connection.
 New projects default to HappyWan, Nano Banana 3 and Gemini 3.5 Flash Lite
 unless a supported override is configured. Saved media remains playable
 when its model retires. Choose a current model before creating another take.
 Model defaults and prices live in [config.py](backend/app/config.py).
-The Projects page reports configured keys. It does not check balances.
-Restart the backend after editing `backend/.env`.
+
+### Optional YouTube connection
+
+1. For a single account, choose [Personal mode](https://console.cloud.google.com/auth/overview/personal)
+   and create a Desktop app client. Only the creating Google account can sign in.
+   Existing External projects cannot convert to Personal. An External client in
+   Testing requires a listed test user and [authorization expires after seven days](https://support.google.com/cloud/answer/15549945).
+2. Download the client JSON **outside this repository**. Enable
+   [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com)
+   in the same project. Studio uses `youtube.upload` and `youtube.readonly`
+   to upload and confirm the destination channel. Import the JSON under **Connections →
+   YouTube**, select **Connect to YouTube**, and sign in on the same computer that
+   runs Studio. The [desktop sign-in flow](https://developers.google.com/identity/protocols/oauth2/native-app)
+   uses a temporary loopback port and expires after five minutes.
+   If the download is unavailable, choose **Enter client details** and use the
+   desktop client ID and secret shown by Google. To switch from Testing, choose
+   **Replace JSON** or **Enter client details** and then **Sign in to switch**.
+   The current connection stays in place until Google confirms the new one.
+   **Cancel switch** restores the original client.
+   To include a playlist, choose **Enable playlists** and sign in again.
+   This optional [YouTube permission](https://developers.google.com/youtube/v3/docs/playlistItems/insert)
+   adds `youtube.force-ssl`. Review the playlist at upload time. A unique
+   **AI Music videos** playlist is preselected for public uploads only.
+3. Open **Export → Upload to YouTube** on a full assembly. The form starts with
+   **Public** visibility, **No** for made for kids, synthetic content disclosure
+   on and subscriber notifications off. Review the channel, lyrics, locally
+   suggested tags and audience before confirming. Partial exports stay local.
+   The progress bar and video link survive page refreshes. If interrupted,
+   check YouTube Studio before retrying.
+   - Choose **Find frame in video** to search by scene, lyric or action, scrub
+     through the export and capture a frame. JPEG and PNG files also work.
+   - **Prepare a thumbnail A/B test** lets you save two or three options in this
+     browser for the current export. Only A is sent with the video. Download
+     the alternatives and follow the link to start the [test in YouTube
+     Studio](https://support.google.com/youtube/answer/16391400?hl=en) on desktop.
+     Your channel needs advanced features and the video must be eligible.
+4. **Disconnect** removes local authorization. **Forget client** also removes
+   the desktop client from this machine. To revoke access at Google, use
+   [Google Account connections](https://myaccount.google.com/connections).
+   Neither action removes published videos. Google sign-in and uploads are UI-only.
 
 ## Workflow
 
 1. **Song** — Upload a track. The studio detects beats and sections locally.
-   For lyrics it sends the audio to fal Whisper for word timestamps, with
-   OpenRouter as a text-only fallback. Export always uses the original song.
-2. **Characters** — Optionally add recurring cast members. The active portrait
-   follows a name in a scene or prompt. Explicitly attached views stay pinned.
-3. **Scene plan** — Choose the video model and input mode before splitting.
+   With fal connected, [Scribe v2](https://fal.ai/models/fal-ai/elevenlabs/speech-to-text/scribe-v2/api)
+   detects words, timestamps and estimated voice changes. For a dense mix, choose
+   **Isolate vocals + Scribe v2** to run [Demucs](https://fal.ai/models/fal-ai/demucs/api)
+   first. Whisper is also available. Without fal, OpenRouter returns lyrics only.
+   **Word timing** lets you listen from any word. **Detect vocals again** can
+   refresh an existing song's cues without moving cuts or generating media.
+   **Edit lyrics** fixes individual mistakes locally. Split timings marked ≈ are
+   estimates. Export always uses the original song.
+2. **Scene plan** — Choose the video model and input mode before splitting.
    Use adaptive cuts for musical phrasing or fixed lengths for predictable clips.
    Add a scene manually or create another version to try a different edit.
    Select a shot in the timeline for timing, descriptions and prompts.
+3. **Characters** — Use **Suggest from scene plan** to add recurring characters
+   from the saved shots or enter them manually. You can also add characters
+   before planning or skip this step. Active portraits follow names in scenes
+   and prompts. Explicitly attached views stay pinned.
 4. **Generate** — Pick a scene, then open **Settings & inputs**. Set its
    first frame, link the previous ending, or choose reference mode. A linked
    scene waits for its source. Models that use composition guides can change

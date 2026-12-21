@@ -11,7 +11,7 @@ import { portraitCover } from "@/lib/projectMedia";
 import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project } from "@/lib/types";
 import ModelsButton from "@/components/studio/ModelsButton";
-import ProviderKeyStatus from "@/components/ProviderKeyStatus";
+import { ConnectionsLink, MissingKeys } from "@/components/ConnectionsLink";
 
 export default function ProjectsPage() {
   const router = useRouter();
@@ -59,7 +59,7 @@ export default function ProjectsPage() {
       <header className="border-b border-white/10 bg-surface-1">
         <div className="workspace flex flex-wrap items-center justify-between gap-3 py-4">
           <div className="flex items-center gap-2.5 font-semibold tracking-tight"><StudioMark />Music Video Studio</div>
-          <div className="flex items-center gap-2"><ModelsButton /><button onClick={() => setShowNew(true)} className="studio-primary"><Plus className="h-4 w-4" />New project</button></div>
+          <div className="flex flex-wrap items-center gap-2"><ConnectionsLink /><ModelsButton /><button onClick={() => setShowNew(true)} className="studio-primary"><Plus className="h-4 w-4" />New project</button></div>
         </div>
       </header>
       <main className="workspace pb-12">
@@ -69,14 +69,14 @@ export default function ProjectsPage() {
             <input type="search" aria-label="Search projects" className="studio-input !bg-surface-1 !pl-9" placeholder="Search projects and versions" value={search} onChange={event => setSearch(event.target.value)} />
           </label>
         </div>
-        <ProviderKeyStatus />
+        <MissingKeys />
         {projectsError && <div role="alert" className="mb-5 rounded-xl border border-amber-800/40 bg-amber-900/10 p-4 text-sm text-amber-200"><p className="font-medium">Cannot refresh projects right now</p><p className="mt-1 text-xs text-amber-200/70">{(projectsError as Error).message}</p><button onClick={() => refetch()} disabled={isFetching} className="mt-3 rounded-lg border border-amber-500/30 px-3 py-1.5 text-xs hover:bg-amber-500/10 disabled:opacity-50">{isFetching ? "Reconnecting…" : "Try again"}</button></div>}
         {isLoading ? (
           <div className="text-zinc-500 text-sm">Loading...</div>
         ) : projects.length === 0 && !projectsError ? (
           <div className="border border-dashed border-white/10 rounded-xl px-5 py-16 text-center">
             <Film className="w-12 h-12 text-zinc-600 mx-auto mb-4" />
-            <p className="text-zinc-400 mb-4">Start with a song, add characters if needed, then plan and generate your shots.</p>
+            <p className="text-zinc-400 mb-4">Start with a song, plan your shots, then add character portraits if needed.</p>
             <button
               onClick={() => setShowNew(true)}
               className="bg-accent hover:bg-accent-hover text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors"

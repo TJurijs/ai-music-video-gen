@@ -4,6 +4,7 @@ import { ChevronDown, Loader2, SlidersHorizontal } from "lucide-react";
 import ModelsButton from "../../ModelsButton";
 import { ImageModelOptions, VideoModelOptions } from "../../ModelOptions";
 import { describeRoute, lengthLabel, modeLabel, routeRole, suggestedRoute } from "@/lib/modelComparison";
+import { imageProvider } from "@/lib/imageModels";
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { isSceneBusy } from "@/lib/generationView";
@@ -296,7 +297,7 @@ export default function SceneVideoSettings({ scene, project, models, disabled, o
       </div>
       <div id={`scene-input-help-${scene.id}`} hidden={inputPanel !== "help"} className="mt-2 space-y-1 rounded-lg border border-white/10 bg-surface-2/50 px-3 py-2 text-[11px] text-zinc-400">
         <p className="text-zinc-200">{model?.tagline}</p>
-        <p>Stills · OpenRouter · {imageModel?.max_reference_images ? "up to " + imageModel.max_reference_images + " reference images" : "see image model details"}. Changes affect future renders.</p>
+        <p>Stills · {imageProvider(imageModel)} · {imageModel?.max_reference_images ? "up to " + imageModel.max_reference_images + " reference images" : "see image model details"}. Changes affect future renders.</p>
         <p>{audio ? `${fmt(scene.audio_start)}–${fmt(scene.audio_start + length)} of your song guides the performance. Lip sync can vary.` : "Audio reference is off. The original song is added during preview and final assembly."}</p>
         {guidedFrames && <p>The stills guide the opening and ending through the prompt. The generated frames can differ from the stills.</p>}
         <p>{model?.fal_kling_mode ? `${individualReferenceCount ? `${individualReferenceCount} individual image reference(s), plus ` : ""}${combinedElementCount}/3 multi-view Elements. ${model.fal_kling_mode === "o3" ? "One portrait is enough for appearance guidance: use Add image and Video only. Add extra views under the same name to create an Element. " : ""}Only explicitly attached references and selected Elements are sent; prompt names alone do not add portraits.`

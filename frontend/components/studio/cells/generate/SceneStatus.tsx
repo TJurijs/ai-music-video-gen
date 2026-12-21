@@ -151,6 +151,7 @@ export function StatusPill({ status }: { status: string }) {
     generating_image: { label: "Creating still", cls: "bg-blue-900/40 text-blue-300", icon: <Loader2 className="w-2.5 h-2.5 animate-spin" /> },
     image_ready: { label: "Still ready", cls: "bg-blue-900/40 text-blue-300", icon: <ImageIcon className="w-2.5 h-2.5" /> },
     generating_video: { label: "Rendering video", cls: "bg-purple-900/40 text-purple-300", icon: <Loader2 className="w-2.5 h-2.5 animate-spin" /> },
+    updated: { label: "Updated", cls: "bg-sky-900/40 text-sky-300" },
     done: { label: "Done", cls: "bg-green-900/40 text-green-400", icon: <Check className="w-2.5 h-2.5" /> },
     error: { label: "Needs attention", cls: "bg-red-900/40 text-red-400", icon: <AlertCircle className="w-2.5 h-2.5" /> },
     cancelled: { label: "Cancelled", cls: "bg-zinc-700/50 text-zinc-300", icon: <Square className="w-2.5 h-2.5" /> },

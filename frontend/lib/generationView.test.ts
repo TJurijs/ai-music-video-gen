@@ -11,6 +11,41 @@ const models = { video: { test: { name: "Test", durations: [5], supports_referen
 const project = (scenes: Scene[]): Project => ({ id: 1, name: "Test", aspect_ratio: "16:9", created_at: "", updated_at: "", scenes });
 
 describe("generation work selection", () => {
+  const rendered = scene(7, {
+    status: "done", video_url: "/take.mp4",
+    assets: [{ id: 8, scene_id: 7, asset_type: "video", url: "/take.mp4", cost_usd: 1,
+      is_active: true, model_used: "test", created_at: "2026-03-03T11:00:00" }],
+    prompt_versions: [
+      { id: 1, scene_id: 7, prompt_type: "video", text: "Lift the bass", source: "manual", cost_usd: 0,
+        is_active: false, created_at: "2026-03-03T10:00:00" },
+      { id: 2, scene_id: 7, prompt_type: "video", text: "Guide the strap by hand", source: "manual", cost_usd: 0,
+        is_active: true, created_at: "2026-03-03T12:00:00" },
+    ],
+  });
+  it("separates changed prompts from complete videos and ordinary batches", () => {
+    const view = generationView(project([rendered]), models, []);
+    expect(view.updated.map(s => s.video_url)).toEqual(["/take.mp4"]);
+    expect(view.complete).toEqual([]);
+    expect(view.stills).toEqual([]);
+    expect(view.videos).toEqual([]);
+  });
+  it("clears Updated when the video is replaced or the edit is undone", () => {
+    const replacement = { ...rendered, assets: [{ ...rendered.assets![0], created_at: "2026-03-03T13:00:00" }] };
+    const reverted = { ...rendered, prompt_versions: rendered.prompt_versions!.map(v => ({ ...v, text: "Lift the bass" })) };
+    for (const clip of [replacement, reverted]) {
+      const view = generationView(project([clip]), models, []);
+      expect(view.updated).toEqual([]);
+      expect(view.complete).toEqual([clip]);
+    }
+  });
+  it("detects removal of the render's last frame and keeps running takes separate", () => {
+    const clip = { ...rendered, prompt_versions: [], assets: [{ ...rendered.assets![0],
+      metadata_json: JSON.stringify({ target_end_frame_used: true }) }] };
+    expect(generationView(project([clip]), models, []).updated).toEqual([clip]);
+    expect(generationView(project([{ ...clip, generation_run_id: "busy" }]), models, []).updated).toEqual([]);
+    expect(generationView(project([{ ...clip, video_timing_stale: true }]), models, []).updated).toEqual([]);
+  });
+
   it("keeps past clips playable when the video model has retired", () => {
     const clip = scene(1, { status: "done", video_model: "archived", video_url: "/archive.mp4" });
     const p = project([clip]);

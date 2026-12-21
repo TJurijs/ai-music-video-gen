@@ -9,7 +9,9 @@ from app.config import VIDEO_MODELS, IMAGE_MODELS
 
 
 # Flat-rate operations
-WHISPER_USD_PER_MIN = 0.006         # fal-ai/whisper word-level (preferred), or OpenRouter chat fallback
+WHISPER_USD_PER_MIN = 0.006
+SCRIBE_USD_PER_MIN = 0.008
+DEMUCS_USD_PER_SEC = 0.0007
 LLM_PLAN_FLAT_USD = 0.06            # Planning fallback; actual usage replaces this
 LLM_EXPAND_FLAT_USD = 0.005         # Per-scene prompt expansion
 
@@ -20,6 +22,8 @@ def image_cost(model_key: str, reference_count: int = 0) -> tuple[float, str]:
     detail = f"{cfg.get('name', model_key)} · 1 image"
     if reference_count:
         detail += f" + {reference_count} image ref(s)"
+    if cfg.get("billing") == "plan":
+        return 0.0, f"{detail} · ChatGPT plan"
     return round(price, 6), f"{detail} (estimate)"
 
 
@@ -83,8 +87,16 @@ def video_cost_fal_frame_audio(
 video_cost_fal_wan_audio = video_cost_fal_frame_audio
 
 
-def transcription_cost(duration_seconds: float) -> tuple[float, str]:
+def transcription_cost(duration_seconds: float, method: str = "whisper") -> tuple[float, str]:
     minutes = duration_seconds / 60.0
+    if method in ("scribe", "vocals"):
+        cost = SCRIBE_USD_PER_MIN * minutes
+        if method == "vocals":
+            cost += DEMUCS_USD_PER_SEC * duration_seconds
+        name = "Demucs + Scribe v2" if method == "vocals" else "Scribe v2"
+        return round(cost, 4), f"{name} · {minutes:.2f} min (estimate)"
+    if method == "openrouter":
+        return round(WHISPER_USD_PER_MIN * minutes, 4), f"OpenRouter · {minutes:.2f} min (estimate)"
     total = round(WHISPER_USD_PER_MIN * minutes, 4)
     return total, f"Whisper Large V3 Turbo · {minutes:.1f}min × ${WHISPER_USD_PER_MIN}/min"
 

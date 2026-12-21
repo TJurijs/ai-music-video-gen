@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ChevronDown, Film, Link2, Loader2, Music2, Trash2, Wand2 } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { api } from "@/lib/api";
-import { isSceneBusy } from "@/lib/generationView";
+import { hasVideoUpdates, isSceneBusy, isVideoComplete } from "@/lib/generationView";
 import { describeRoute, lengthLabel } from "@/lib/modelComparison";
 import type { ModelsConfig, Scene, VideoModel } from "@/lib/types";
 import { videoCapabilities, videoProviderLabel } from "@/lib/videoModels";
@@ -51,14 +51,16 @@ export default function PlanCutList(props: ListProps) {
   const { breaks, complete, label } = timelineSummary(scenes, songDuration);
   const end = scenes.at(-1)?.audio_end || 0;
   const upper = Math.max(end, songDuration, 1);
-  const ready = scenes.filter(scene => scene.status === "done" && !scene.video_timing_stale).length;
+  const ready = scenes.filter(isVideoComplete).length;
+  const updated = scenes.filter(hasVideoUpdates).length;
 
   return (
     <section aria-label="Planned scenes" className="space-y-3">
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-zinc-400">
           <h3 className="text-sm font-semibold text-zinc-100">{scenes.length} {scenes.length === 1 ? "scene" : "scenes"}</h3>
-          <span>{ready} rendered</span>
+          <span>{ready} complete</span>
+          {!!updated && <span className="text-sky-300">{updated} updated</span>}
           <span className="ml-auto tabular-nums">{timecode(end)} / {timecode(songDuration)}</span>
           <span className={complete ? "text-emerald-300" : "text-amber-300"}>{label}</span>
         </div>
@@ -69,7 +71,7 @@ export default function PlanCutList(props: ListProps) {
             return <button type="button" key={scene.id} title={title} aria-label={title} aria-pressed={selected === scene.id}
               style={{ flex: `${length} 0 0px` }} onClick={() => onSelect(scene.id)}
               className={`h-7 min-w-min whitespace-nowrap text-[11px] font-medium tabular-nums focus-visible:outline-offset-[-2px] ${
-                selected === scene.id ? "bg-accent text-zinc-950" : scene.status === "done" && !scene.video_timing_stale
+                selected === scene.id ? "bg-accent text-zinc-950" : hasVideoUpdates(scene) ? "bg-sky-400/15 text-sky-200 hover:bg-sky-400/25" : isVideoComplete(scene)
                   ? "bg-emerald-400/15 text-emerald-100 hover:bg-emerald-400/25"
                   : "bg-white/[0.07] text-zinc-300 hover:bg-white/15"}`}>
               <span className="inline-block min-w-6 px-1">{scene.order}{length / upper >= 0.12 ? ` · ${length}s` : ""}</span>
@@ -102,7 +104,7 @@ export default function PlanCutList(props: ListProps) {
                   <span className={offset ? "text-amber-300" : ""}>{offset || `${seconds(scene.audio_end - scene.audio_start)}s`}</span>
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-zinc-100">{scene.description || "Untitled scene"}</span>
+                  <span className="block truncate text-[13px] text-zinc-100">{hasVideoUpdates(scene) && <span className="mr-2 text-xs text-sky-300">Updated</span>}{scene.description || "Untitled scene"}</span>
                   <span className="mt-0.5 block truncate text-xs text-zinc-400">{scene.lyrics_segment || "No timed lyrics"}</span>
                 </span>
                 <span className="hidden w-44 shrink-0 text-right text-[11px] text-zinc-400 lg:block">
@@ -113,7 +115,7 @@ export default function PlanCutList(props: ListProps) {
                 <span className="hidden w-5 shrink-0 sm:block">
                   {busy ? <Loader2 aria-label="Generating" className="size-4 animate-spin text-accent" />
                     : scene.status === "error" || scene.video_timing_stale ? <span className="text-amber-300" title="Review in Generate">!</span>
-                    : scene.status === "done" ? <Check aria-label="Rendered" className="size-4 text-emerald-300" /> : null}
+                    : isVideoComplete(scene) ? <Check aria-label="Rendered" className="size-4 text-emerald-300" /> : null}
                 </span>
                 <ChevronDown className={`size-4 shrink-0 transition-transform ${expanded ? "rotate-180 text-accent" : "text-zinc-400"}`} />
               </button>

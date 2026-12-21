@@ -6,6 +6,14 @@ export function imageEstimate(model: ImageModel, references = 0): string {
   return price.toFixed(4).replace(/(\.\d{2})0{2}$/, "$1").replace(/(\.\d{3})0$/, "$1");
 }
 
+export function imagePriceLabel(model: ImageModel, references = 0): string {
+  return model.billing === "plan" ? "ChatGPT plan" : "~$" + imageEstimate(model, references);
+}
+
+export function imageProvider(model?: ImageModel): string {
+  return model?.provider === "codex" ? "ChatGPT via Codex" : "OpenRouter";
+}
+
 export function imageGuideError(model: ImageModel | undefined, count: number): string | null {
   if (!model || model.available === false) {
     return model?.unavailable_reason || "Choose an available image model before generating.";

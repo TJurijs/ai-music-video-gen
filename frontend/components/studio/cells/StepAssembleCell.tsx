@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, Film, Loader2, Sparkles, AlertCircle, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
+import { hasVideoUpdates } from "@/lib/generationView";
 import { assemblyRanges, contiguousDoneSequence } from "@/lib/sceneSequence";
 import type { Project, Scene, Song, ProjectCosts } from "@/lib/types";
+import YouTubePanel from "./YouTubePanel";
 
 export default function StepAssembleCell({
   project, scenes, song, costs,
@@ -31,6 +33,7 @@ export default function StepAssembleCell({
 
   const { doneScenes, hasCompletedAfterGap } = contiguousDoneSequence(scenes);
   const done = doneScenes.length;
+  const updated = doneScenes.filter(hasVideoUpdates);
   const total = scenes.length;
   // Only count done scenes — those are the ones that actually end up in the
   // assembled output, and the muxed audio is `-shortest`-clipped to match.
@@ -59,6 +62,9 @@ export default function StepAssembleCell({
 
   return (
     <div className="space-y-4 pt-4">
+      {!!updated.length && <p className="rounded-lg border border-sky-400/20 bg-sky-400/5 p-3 text-xs text-sky-200">
+        Updated {updated.length === 1 ? "scene" : "scenes"} {updated.map(s => s.order).join(", ")}. Export uses the existing takes until you regenerate them.
+      </p>}
       {isPartial && (
         <div className="bg-amber-900/20 border border-amber-800/40 rounded-lg p-3 flex items-start gap-2 text-amber-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -97,7 +103,7 @@ export default function StepAssembleCell({
       </div>
 
       {/* Detailed cost breakdown */}
-      {costs && costs.total_usd > 0 && (
+      {costs && (costs.total_usd > 0 || "codex" in costs.by_provider) && (
         <details className="studio-panel px-4 py-3">
           <summary className="cursor-pointer text-sm font-medium text-zinc-300">Project cost breakdown · {costs.job_count} jobs</summary>
           <div className="mt-4 space-y-3">
@@ -112,6 +118,7 @@ export default function StepAssembleCell({
               provider === "openrouter" ? "OpenRouter" : provider === "fal" ? "fal.ai" : provider,
               cost,
             ])} />
+            {"codex" in costs.by_provider && <p className="text-xs text-zinc-400">This project used ChatGPT. Plan usage is excluded from USD totals.</p>}
             <div className="pt-2 mt-2 border-t border-white/5 flex justify-between text-sm font-medium">
               <span className="text-zinc-300">Total ({costs.job_count} jobs)</span>
               <span className="text-green-400 font-mono">{fmtCost(costs.total_usd)}</span>
@@ -132,7 +139,10 @@ export default function StepAssembleCell({
           onReassemble={() => assemble.mutate()}
           reassembling={assemble.isPending}
           canReassemble={!hasCompletedAfterGap}
-        />
+        >
+          {player => !isPartial && s.job_id ? <YouTubePanel key={s.job_id} assembly={s.job_id}
+            project={project} song={song} scenes={doneScenes} player={player} /> : null}
+        </AssembledVideoPanel>
       ) : isRunning ? (
         <AssemblyRunningPanel startedAt={s?.started_at} />
       ) : (
@@ -195,7 +205,7 @@ function AssemblyRunningPanel({ startedAt }: { startedAt?: string | null }) {
 
 function AssembledVideoPanel({
   videoUrl, downloadUrl, completedAt, scenes, onReassemble, reassembling,
-  canReassemble,
+  canReassemble, children,
 }: {
   videoUrl: string;
   downloadUrl: string;
@@ -204,6 +214,7 @@ function AssembledVideoPanel({
   onReassemble: () => void;
   reassembling: boolean;
   canReassemble: boolean;
+  children?: (player: React.RefObject<HTMLVideoElement | null>) => React.ReactNode;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -274,7 +285,7 @@ function AssembledVideoPanel({
 
   return (
     <div className="bg-surface-2 border border-white/10 rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-white/5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-white/5">
         <div className="flex items-center gap-2">
           <Film className="w-3.5 h-3.5 text-green-400" />
           <span className="text-xs font-medium text-green-300">Final video assembled</span>
@@ -306,6 +317,7 @@ function AssembledVideoPanel({
           </button>
         </div>
       </div>
+      {children?.(videoRef)}
       <video
         ref={videoRef}
         key={videoUrl + cacheBuster}

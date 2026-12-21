@@ -5,11 +5,12 @@ import sys
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from app.services import chatgpt
 
 from app.database import create_db_and_tables
 from app.config import settings
-from app.routers import projects, songs, scenes, generation, visual_inputs, reference_generation
+from app.routers import projects, songs, scenes, generation, visual_inputs, reference_generation, connections
 
 
 def _configure_stdio_utf8() -> None:
@@ -259,7 +260,7 @@ def _reset_zombie_scenes():
     from datetime import datetime
     from sqlmodel import Session, select, or_, and_
     from app.database import engine as _engine
-    from app.models import Character, GenerationJob, Project, Scene, Song
+    from app.models import Character, GenerationJob, Project, Scene, Song, YouTubeUpload
     from app.services.generation_service import _job_snapshot
 
     transient = {"generating_image", "generating_video"}
@@ -363,6 +364,12 @@ def _reset_zombie_scenes():
             db.add(job)
             failed_jobs += 1
 
+        interrupted_uploads = db.exec(select(YouTubeUpload).where(YouTubeUpload.status == "running")).all()
+        for upload in interrupted_uploads:
+            upload.status = "failed"
+            upload.message = "Studio restarted during upload. Check YouTube Studio for a copy before retrying."
+            db.add(upload)
+
         interrupted_songs = db.exec(
             select(Song).where(
                 Song.status.in_(["pending", "generating", "analyzing"])
@@ -409,6 +416,7 @@ def _reset_zombie_scenes():
             stuck
             or claimed
             or failed_jobs
+            or interrupted_uploads
             or interrupted_songs
             or interrupted_characters
             or healed
@@ -580,6 +588,7 @@ app.include_router(scenes.router,   prefix="/api/scenes",   tags=["scenes"])
 app.include_router(visual_inputs.router, prefix="/api/scenes", tags=["visual inputs"])
 app.include_router(reference_generation.router, prefix="/api/scenes", tags=["reference images"])
 app.include_router(generation.router, prefix="/api/generation", tags=["generation"])
+app.include_router(connections.router, prefix="/api/connections", tags=["connections"])
 
 
 @app.get("/", include_in_schema=False)
@@ -594,6 +603,11 @@ async def root(request: Request):
         "frontend_url": settings.frontend_url,
         "docs_url": "/docs",
     }
+
+
+@app.exception_handler(chatgpt.ChatGPTError)
+async def chatgpt_error(request: Request, exc: chatgpt.ChatGPTError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 
 @app.get("/api/health")
@@ -618,11 +632,18 @@ async def list_models():
         for key, config in VIDEO_MODELS.items()
         if config.get("available", True) and not config.get("standard_unavailable_reason")
     }
+    connected = chatgpt.saved().get("models", {})
+    images = dict(IMAGE_MODELS)
+    if not connected:
+        images[chatgpt.IMAGE_KEY] = {
+            **IMAGE_MODELS[chatgpt.IMAGE_KEY], "available": False,
+            "unavailable_reason": chatgpt.DISCONNECTED,
+        }
     return {
         "verified_at": MODEL_CATALOG_VERIFIED_AT,
         "video": video_models,
-        "image": IMAGE_MODELS,
-        "llm": LLM_MODELS,
+        "image": images,
+        "llm": {**LLM_MODELS, **connected},
         "default_llm_model": settings.default_llm_model,
     }
 

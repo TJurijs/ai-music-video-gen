@@ -9,10 +9,11 @@ from typing import Optional
 from pydantic import BaseModel
 
 from app.database import get_session, engine
-from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob
-from app.config import AssistantModel, settings
+from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob, YouTubeUpload
+from app.config import AssistantModel, IMAGE_MODELS, settings
 from app.services import openrouter, pricing
-from app.services.image_models import image_extension, validate_image_model
+from app.services.cast import casting_plan, mentions_character, scene_text
+from app.services.image_models import image_connection_error, image_extension, validate_image_model
 from app.services.urls import to_storage_url
 from app.services.media_files import (
     IMAGE_EXTENSIONS,
@@ -356,6 +357,10 @@ def delete_project(project_id: int, db: Session = Depends(get_session)):
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
+    if db.exec(select(YouTubeUpload).join(GenerationJob).where(
+        GenerationJob.project_id == project_id, YouTubeUpload.status == "running",
+    )).first():
+        raise HTTPException(409, "Wait for the YouTube upload before deleting the project.")
     active_job = db.exec(
         select(GenerationJob)
         .where(
@@ -540,8 +545,8 @@ async def generate_character_portrait(
             raise HTTPException(404, "Project not found")
         model = project.default_image_model
     validate_image_model(model)
-    if not settings.openrouter_api_key:
-        raise HTTPException(400, "OPENROUTER_API_KEY is missing")
+    if error := image_connection_error(IMAGE_MODELS[model]):
+        raise HTTPException(400, error)
     claimed = db.exec(
         update(Character)
         .where(
@@ -661,8 +666,12 @@ def delete_character_portrait(project_id: int, char_id: int, asset_id: int, db: 
 
 
 # ---------------------------------------------------------------------------
-# AI Expand for character description — deepen it and align with style + song
+# AI character writing uses the scenes saved in this plan version only.
 # ---------------------------------------------------------------------------
+def _casting_scenes(db: Session, project_id: int):
+    return db.exec(select(Scene).where(Scene.project_id == project_id).order_by(Scene.order)).all()
+
+
 class ExpandCharacterRequest(BaseModel):
     llm_model: Optional[AssistantModel] = None
 
@@ -691,6 +700,7 @@ async def expand_character(
     result = await expand_character_description(
         name=char.name,
         current_description=char.description,
+        scene_plan=casting_plan(_casting_scenes(db, project_id), char.name),
         style=project.style if project else "",
         theme_analysis=theme,
         llm_model=req.llm_model or settings.default_llm_model,
@@ -709,7 +719,7 @@ async def expand_character(
     )
     db.add(GenerationJob(
         project_id=project_id, job_type="llm_expand",
-        provider="openrouter", status="completed",
+        provider=openrouter.chat_provider(request_json), status="completed",
         external_id=external_id, request_json=request_json,
         cost_usd=cost, cost_detail=f"Character expand — {detail}",
         completed_at=datetime.utcnow(),
@@ -756,6 +766,7 @@ async def regenerate_character(
     result = await expand_character_description(
         name=char.name,
         current_description="",
+        scene_plan=casting_plan(_casting_scenes(db, project_id), char.name),
         style=project.style if project else "",
         theme_analysis=theme,
         llm_model=req.llm_model or settings.default_llm_model,
@@ -776,7 +787,7 @@ async def regenerate_character(
     )
     db.add(GenerationJob(
         project_id=project_id, job_type="llm_expand",
-        provider="openrouter", status="completed",
+        provider=openrouter.chat_provider(request_json), status="completed",
         external_id=external_id, request_json=request_json,
         cost_usd=cost, cost_detail=f"Character regenerate — {detail}",
         completed_at=datetime.utcnow(),
@@ -876,11 +887,12 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
 
             db.add(GenerationJob(
                 project_id=char.project_id, job_type="image",
-                provider="openrouter", status="completed",
+                provider=IMAGE_MODELS[image_model]["provider"], status="completed",
                 cost_usd=cost, cost_detail=f"Character portrait — {detail}",
                 external_id=image_result.generation_id,
                 request_json=json.dumps({
                     "generation_id": image_result.generation_id,
+                    "model_key": image_model,
                     "usage": image_result.usage,
                 }, ensure_ascii=False),
                 completed_at=datetime.utcnow(),
@@ -905,7 +917,7 @@ async def _generate_portrait_bg(char_id: int, image_model: str):
 
 
 # ---------------------------------------------------------------------------
-# Suggest characters with AI — uses song's theme analysis + visual style
+# Suggest characters from saved shots or a song and brief for early casting.
 # ---------------------------------------------------------------------------
 class SuggestCharactersRequest(BaseModel):
     llm_model: Optional[AssistantModel] = None
@@ -919,7 +931,6 @@ async def suggest_characters(
     req: SuggestCharactersRequest,
     db: Session = Depends(get_session),
 ):
-    import json as _json
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
@@ -929,24 +940,41 @@ async def suggest_characters(
     theme_data: dict = {}
     if song and song.theme_analysis:
         try:
-            theme_data = _json.loads(song.theme_analysis)
-        except Exception:
-            theme_data = {}
+            parsed = json.loads(song.theme_analysis)
+            if isinstance(parsed, dict):
+                theme_data = parsed
+        except ValueError:
+            pass
 
     style = req.visual_style or project.style or theme_data.get("suggested_visual_style") or ""
 
     from app.services.scene_planner import suggest_characters as _suggest
-    suggestions = await _suggest(theme_data, style, req.count, llm_model=req.llm_model)
+    shots = _casting_scenes(db, project_id)
+    names = db.exec(select(Character.name).where(Character.project_id == project_id)).all()
+    suggestions = await _suggest(
+        theme_data, style, req.count, llm_model=req.llm_model,
+        scene_plan=casting_plan(shots), existing_names=list(names),
+        brief=project.story_seed if project.story_seed is not None else project.description,
+    )
 
     # Persist each as a Character row (no portraits yet — user generates 1 by 1)
     created = []
-    for s in suggestions[:req.count]:
-        c = Character(
-            project_id=project_id,
-            name=(s.get("name") or "Character")[:80],
-            description=s.get("description", "") or s.get("role_in_song", ""),
-        )
-        db.add(c); db.commit(); db.refresh(c)
+    known = {name.strip().casefold() for name in names}
+    text = "\n".join(scene_text(s) for s in shots)
+    for s in suggestions:
+        if len(created) >= req.count:
+            break
+        if not isinstance(s, dict) or not isinstance(s.get("name"), str):
+            continue
+        name = s["name"].strip()[:80]
+        description = s.get("description") or s.get("role_in_song")
+        if not name or not isinstance(description, str) or not description.strip() or name.casefold() in known:
+            continue
+        if shots and not mentions_character(text, name):
+            continue
+        known.add(name.casefold())
+        c = Character(project_id=project_id, name=name, description=description.strip())
+        db.add(c)
         created.append(c)
 
     # Cost tracking
@@ -957,13 +985,15 @@ async def suggest_characters(
     )
     db.add(GenerationJob(
         project_id=project_id, job_type="llm_chars",
-        provider="openrouter", status="completed",
+        provider=openrouter.chat_provider(request_json), status="completed",
         external_id=external_id, request_json=request_json,
         cost_usd=cost, cost_detail=detail,
         completed_at=datetime.utcnow(),
     ))
     db.commit()
 
+    for character in created:
+        db.refresh(character)
     return {
         "characters": [_char_with_url(c, db) for c in created],
         "visual_style_used": style,

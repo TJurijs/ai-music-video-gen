@@ -7,6 +7,8 @@ import { CopyPlus, Film, Link2, Loader2, Plus, Trash2, Wand2, X } from "lucide-r
 import { api } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { isSceneBusy } from "@/lib/generationView";
+import { stage } from "@/lib/studioWorkflow";
+import { versionHref } from "@/lib/planVersions";
 import { describeRoute, lengthLabel, modeLabel, routeRole, suggestedRoute } from "@/lib/modelComparison";
 import type { Project, Song, Scene, VideoCapabilities } from "@/lib/types";
 import { billableVideoSeconds, videoCapabilityRoutes, videoProviderLabel, videoRate } from "@/lib/videoModels";
@@ -122,7 +124,7 @@ export default function StepPlanCell({ project, song, scenes: sourceScenes, onOp
   const clipPrice = route && rate != null && !validation
     ? rate * billableVideoSeconds(length, route) + (route.firstFrame ? imageFee : 0) : undefined;
   const refresh = () => qc.invalidateQueries({ queryKey: ["project", project.id] });
-  const nextVersion = (id: number) => window.location.assign(`/projects/${id}?step=3`);
+  const nextVersion = (id: number) => window.location.assign(versionHref(id, stage.plan, null));
   const createVersion = useMutation({
     mutationFn: () => api.projects.createPlanVersion(project.id, versionName.trim(), copyScenes),
     onSuccess: version => nextVersion(version.id),
@@ -303,7 +305,7 @@ export default function StepPlanCell({ project, song, scenes: sourceScenes, onOp
               </button>
             </div>
             <textarea id="plan-brief" rows={4} disabled={busy} className={field + " leading-relaxed"}
-              placeholder="Describe the opening, how the action develops and where it ends. Use a numbered list for a specific shot order."
+              placeholder="Describe the story and how it ends. Name any characters you already know, or let the plan establish them. You can add portraits next."
               value={brief} onChange={event => setLocalBrief(event.target.value)} />
             {saveBrief.error && <p role="alert" className="mt-1 text-red-300">{saveBrief.error.message}</p>}
           </div>

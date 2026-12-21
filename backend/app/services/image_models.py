@@ -3,7 +3,8 @@ from functools import lru_cache
 
 from fastapi import HTTPException
 
-from app.config import IMAGE_MODELS
+from app.config import IMAGE_MODELS, settings
+from app.services import chatgpt
 from app.models import Project
 from app.services.media_files import validate_media
 
@@ -60,11 +61,22 @@ def check_image_references(model: dict, paths: list[str]) -> None:
             )
 
 
+def image_connection_error(model: dict) -> str | None:
+    if model["provider"] == "codex":
+        if not chatgpt.saved().get("models"):
+            return chatgpt.DISCONNECTED
+    elif not settings.openrouter_api_key:
+        return "OPENROUTER_API_KEY is missing. Image generation cannot be submitted."
+    return None
+
+
 def validate_image_model(key: str) -> None:
     model = IMAGE_MODELS.get(key)
     if not model or model.get("available") is False:
         raise HTTPException(400, (model or {}).get("unavailable_reason")
                             or f"Image model '{key}' is unavailable. Choose an available image model.")
+    if model["provider"] == "codex" and (error := image_connection_error(model)):
+        raise HTTPException(400, error)
 
 
 def apply_image_settings(scene, payload: dict, db) -> None:

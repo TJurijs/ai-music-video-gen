@@ -98,13 +98,37 @@ $backendArgs = @(
 )
 if ($Reload) { $backendArgs += "--reload" }
 
+# A terminal launched independently of Codex may not have its packaged CLI
+# on PATH. Resolve the current user's installation on each launch so desktop
+# updates do not leave a stale version-specific path behind.
+$codexDirectory = $null
+if (-not (Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    try {
+        $package = Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | Select-Object -First 1
+        if ($package -and $package.InstallLocation) {
+            $candidate = Join-Path $package.InstallLocation "app\resources"
+            if (Test-Path -LiteralPath (Join-Path $candidate "codex.exe") -PathType Leaf) {
+                $codexDirectory = $candidate
+            }
+        }
+    } catch {
+        # Optional integration. Other providers still work without Codex.
+    }
+}
+
 try {
-    $backendProcess = Start-Process `
-        -FilePath $pythonExe `
-        -ArgumentList $backendArgs `
-        -WorkingDirectory $backendDir `
-        -NoNewWindow `
-        -PassThru
+    $previousPath = $env:PATH
+    try {
+        if ($codexDirectory) { $env:PATH = "$previousPath;$codexDirectory" }
+        $backendProcess = Start-Process `
+            -FilePath $pythonExe `
+            -ArgumentList $backendArgs `
+            -WorkingDirectory $backendDir `
+            -NoNewWindow `
+            -PassThru
+    } finally {
+        $env:PATH = $previousPath
+    }
 
     $frontendProcess = Start-Process `
         -FilePath "npm.cmd" `

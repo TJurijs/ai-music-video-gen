@@ -1,8 +1,7 @@
 """Audio analysis: beat detection, section segmentation, transcription stitching.
 
 librosa handles beat/section analysis locally.
-Transcription tries fal-ai/whisper first (word-level timestamps), falls back
-to OpenRouter chat-completions (lyrics text only, no timestamps).
+Use timed transcription on fal before the text-only OpenRouter fallback.
 """
 
 import asyncio
@@ -11,24 +10,27 @@ import librosa
 from typing import Optional
 from app.config import settings
 from app.services import openrouter, fal_client
+from app.services.lyrics import align_lyrics, format_transcript, words_in_range as words_in_range
+from app.services.vocal_timing import detect_vocals, TimingMode
 
 
-async def analyze_song(audio_path: str, existing_lyrics: Optional[str] = None) -> dict:
+async def analyze_song(audio_path: str, existing_lyrics: Optional[str] = None,
+                       timing: TimingMode = "scribe") -> dict:
     """
     Full analysis pipeline. Returns:
     {
         duration, bpm, key,
         beats: [float, ...],
         sections: [{start, end, label}, ...],
-        transcription: [{word, start, end, confidence}, ...],
+        transcription: [{word, start, end, speaker?, timing_source?}, ...],
         lyrics: str
     }
     """
     beats, bpm, key, sections, duration = await asyncio.to_thread(
         _analyze_audio, audio_path,
     )
-    transcription, lyrics, transcription_provider = await _transcribe(
-        audio_path, existing_lyrics,
+    transcription, lyrics, method = await _transcribe(
+        audio_path, duration, timing, existing_lyrics,
     )
 
     return {
@@ -39,7 +41,8 @@ async def analyze_song(audio_path: str, existing_lyrics: Optional[str] = None) -
         "sections": sections,
         "transcription": transcription,
         "lyrics": lyrics,
-        "transcription_provider": transcription_provider,
+        "transcription_provider": method if method in ("provided", "openrouter") else "fal",
+        "transcription_method": method,
     }
 
 
@@ -93,28 +96,27 @@ def _detect_sections(y: np.ndarray, sr: int, duration: float) -> list:
         return [{"start": 0.0, "end": round(duration, 3), "label": "section"}]
 
 
-async def _transcribe(audio_path: str, existing_lyrics: Optional[str]) -> tuple:
-    """Returns (word_list, lyrics_str).
-
-    Path A: fal-ai/whisper with chunk_level=word — gives real per-word
-    timestamps. Preferred when FAL_API_KEY is set.
-
-    Path B: OpenRouter chat-completions — lyrics text only, no timestamps.
-    Used as a fallback when fal isn't configured.
-    """
+async def _transcribe(audio_path: str, duration: float, timing: TimingMode,
+                      existing_lyrics: Optional[str] = None) -> tuple:
+    """Prefer timed words. Never submit another job after an uncertain fal poll."""
     if settings.fal_api_key:
-        try:
-            words, text = await _transcribe_fal_whisper(audio_path)
-            return words, text, "fal"
-        except Exception as e:
-            print(f"[transcribe] fal whisper failed, falling back to OpenRouter: {e}")
-            # Fall through to OpenRouter
+        audio_url = await fal_client.upload_file(audio_path)
+        if timing == "whisper":
+            words, text = await _transcribe_fal_whisper(audio_url)
+        else:
+            words, text = await detect_vocals(audio_url, duration, isolated=timing == "vocals")
+        if existing_lyrics:
+            words = align_lyrics(words, existing_lyrics)
+            text = existing_lyrics
+        return words, text, timing
+
+    # The fallback only provides text, which the songwriter already supplied.
+    if existing_lyrics:
+        return [], existing_lyrics, "provided"
 
     try:
         result = await openrouter.transcribe_audio(audio_path)
     except Exception as e:
-        if existing_lyrics:
-            return [], existing_lyrics, "provided"
         raise RuntimeError(f"Transcription failed: {e}") from e
 
     words = []
@@ -123,23 +125,20 @@ async def _transcribe(audio_path: str, existing_lyrics: Optional[str]) -> tuple:
             "word": w.get("word", "").strip(),
             "start": round(float(w.get("start", 0)), 3),
             "end": round(float(w.get("end", 0)), 3),
-            "confidence": round(float(w.get("probability", 1.0)), 3),
+            **({"confidence": round(float(w["probability"]), 3)} if w.get("probability") is not None else {}),
         })
 
     segments = result.get("segments", [])
     if segments:
         lyrics = "\n".join(seg.get("text", "").strip() for seg in segments)
     else:
-        new_text = (result.get("text") or "").strip()
-        # Fresh transcription wins; only fall back to existing if model returned nothing
-        lyrics = new_text or (existing_lyrics or "")
+        lyrics = (result.get("text") or "").strip()
 
     return words, lyrics.strip(), "openrouter"
 
 
-async def _transcribe_fal_whisper(audio_path: str) -> tuple:
+async def _transcribe_fal_whisper(audio_url: str) -> tuple:
     """Transcribe via fal-ai/whisper with word-level timestamps."""
-    audio_url = await fal_client.upload_file(audio_path)
     submission = await fal_client.submit(
         "fal-ai/whisper",
         {
@@ -164,15 +163,8 @@ async def _transcribe_fal_whisper(audio_path: str) -> tuple:
             "word": (c.get("text") or "").strip(),
             "start": round(float(start), 3),
             "end": round(float(end), 3),
-            "confidence": 1.0,  # fal whisper doesn't return confidence
         })
-    return words, text
-
-
-def words_in_range(words: list, start: float, end: float) -> str:
-    """Extract lyrics text for a time range."""
-    in_range = [w["word"] for w in words if w["start"] >= start and w["end"] <= end]
-    return " ".join(in_range).strip()
+    return words, format_transcript(words, text)
 
 
 def beats_in_range(beats: list, start: float, end: float) -> list:

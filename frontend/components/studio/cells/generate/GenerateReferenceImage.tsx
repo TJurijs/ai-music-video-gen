@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
-import { imageEstimate, imageGuideError } from "@/lib/imageModels";
+import { imagePriceLabel, imageGuideError, imageProvider } from "@/lib/imageModels";
 import { ImageModelOptions } from "../../ModelOptions";
 import type { ModelsConfig, ReferenceImage, ReferenceImageGenerationRequest, ReferenceImageGuide, Scene } from "@/lib/types";
 
@@ -33,7 +33,7 @@ export default function GenerateReferenceImage({ scene, models, selectedId, disa
   const locked = disabled || sending || running || uncertain;
   const config = models.image[model];
   const limit = config?.supports_reference_images ? config.max_reference_images ?? 8 : 0;
-  const estimate = config && config.available !== false ? imageEstimate(config, selected.length) : null;
+  const estimate = config && config.available !== false ? imagePriceLabel(config, selected.length) : null;
   const availableGuides: ReferenceImageGuide[] = [...guides, ...images.filter(image => image.status === "completed" && image.url && !guides.some(guide => guide.key === `generated-${image.id}`)).map(image => ({
     key: `generated-${image.id}`, label: image.label, kind: "AI image", url: image.url!,
     guide: { source: { source_kind: "generated_image" as const, source_generation_job_id: image.id } },
@@ -116,7 +116,7 @@ export default function GenerateReferenceImage({ scene, models, selectedId, disa
   return <div className="space-y-2">
     <p className="text-[11px] leading-relaxed text-zinc-400">Generate a reference without replacing your scene still or saved portraits.</p>
     <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
-      <label className="space-y-1 text-[11px] text-zinc-400"><span>Image model · OpenRouter</span><select aria-label="Reference image model" className={field} value={model} disabled={locked} onChange={event => setModel(event.target.value)}>
+      <label className="space-y-1 text-[11px] text-zinc-400"><span>Image model · {imageProvider(config)}</span><select aria-label="Reference image model" className={field} value={model} disabled={locked} onChange={event => setModel(event.target.value)}>
         <ImageModelOptions models={models} selected={model} />
       </select></label>
       <label className="space-y-1 text-[11px] text-zinc-400"><span>Shape</span><select aria-label="Reference image shape" className={field} value={shape} disabled={locked} onChange={event => setShape(event.target.value)}>{["1:1", "3:4", "4:3", "16:9", "9:16"].map(value => <option key={value}>{value}</option>)}</select></label>
@@ -140,10 +140,10 @@ export default function GenerateReferenceImage({ scene, models, selectedId, disa
     <label className="block space-y-1 text-[11px] text-zinc-400"><span>Describe the image</span><textarea aria-label="AI reference prompt" rows={3} maxLength={12000} value={prompt} disabled={locked} onChange={event => setPrompt(event.target.value)} placeholder="e.g. The same Visitor in a left-facing three-quarter view. Keep his face, hairstyle and ivory coat unchanged." className={`${field} resize-y leading-relaxed`} /></label>
     <label className="flex items-center gap-2 text-[11px] text-zinc-400"><span className="shrink-0">Save as</span><input aria-label="Generated reference label" maxLength={100} value={label} disabled={locked} onChange={event => setLabel(event.target.value)} placeholder="e.g. Visitor" className={field} /></label>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      {estimate != null && <span className="text-[11px] text-zinc-400">{config.billing === "tokens" ? "Token pricing · usage may vary" : config.price_per_reference ? `Includes $${config.price_per_reference} per guide` : "Guides included"}</span>}
+      {estimate != null && <span className="text-[11px] text-zinc-400">{config.billing === "plan" ? "Uses ChatGPT plan limits" : config.billing === "tokens" ? "Token pricing · usage may vary" : config.price_per_reference ? `Includes $${config.price_per_reference} per guide` : "Guides included"}</span>}
       <button type="button" onClick={generate} disabled={disabled || sending || running || loading || (!uncertain && (!!invalid || prompt.trim().length < 3))} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-40">
         {sending || running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : uncertain ? <RefreshCw className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
-        {sending ? "Submitting…" : running ? "Generating…" : uncertain ? "Check saved request" : estimate == null ? "Generate image" : `Generate image · ~$${estimate}`}
+        {sending ? "Submitting…" : running ? "Generating…" : uncertain ? "Check saved request" : estimate == null ? "Generate image" : `Generate image · ${estimate}`}
       </button>
     </div>
     {running && <p role="status" className="text-[11px] text-violet-200">You can close this picker. The result will remain in AI images when you return.</p>}
@@ -153,7 +153,7 @@ export default function GenerateReferenceImage({ scene, models, selectedId, disa
       <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto">{images.map(image => <button type="button" key={image.id} disabled={disabled || !image.url || image.status !== "completed"} aria-label={`Preview AI image: ${image.label} · ${image.status}`} aria-pressed={selectedId === image.id} onClick={() => onSelect(image)} title={`${image.prompt}\n${image.error || models.image[image.image_model]?.name || image.image_model}`}
         className={`w-20 overflow-hidden rounded-lg border text-left disabled:cursor-default ${selectedId === image.id ? "border-violet-400 ring-1 ring-violet-400/40" : "border-white/10 hover:border-white/30"}`}>
         {image.url ? <img src={image.url} alt="" className="h-16 w-full object-cover" /> : <span className="flex h-16 items-center justify-center bg-surface-2 text-[10px] text-zinc-400">{image.status === "running" || image.status === "pending" ? <Loader2 className="h-4 w-4 animate-spin" /> : "Failed"}</span>}
-        <span className="block truncate px-1.5 pt-1 text-[10px] text-zinc-200">{image.label}</span><span className="block px-1.5 pb-1 text-[9px] text-zinc-500">{image.status === "completed" ? `$${image.cost_usd.toFixed(3)}` : image.status}</span>
+        <span className="block truncate px-1.5 pt-1 text-[10px] text-zinc-200">{image.label}</span><span className="block px-1.5 pb-1 text-[9px] text-zinc-500">{image.status === "completed" ? image.provider === "codex" ? "ChatGPT" : `$${image.cost_usd.toFixed(3)}` : image.status}</span>
       </button>)}</div>
       <p className="text-[10px] text-zinc-500">Select a saved result to preview and attach it. Reusing an image is free.</p>
     </div>}

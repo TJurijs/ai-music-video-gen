@@ -300,7 +300,7 @@ export interface SceneGenerationPreflight {
   ready: boolean;
   errors: string[];
   warnings: string[];
-  provider?: "openrouter" | "fal" | null;
+  provider?: "openrouter" | "fal" | "codex" | null;
   route?: string | null;
   will_generate_image: boolean;
   estimated_image_cost: number;
@@ -431,11 +431,11 @@ export interface KlingElementSelection {
 }
 
 export interface ImageModel {
-  provider?: "openrouter";
-  route?: "images" | "chat";
+  provider?: "openrouter" | "codex";
+  route?: "images" | "chat" | "image-tool";
   max_reference_images?: number;
   price_per_reference?: number;
-  billing?: "tokens" | "image";
+  billing?: "tokens" | "image" | "plan";
   role?: string;
   resolution?: string;
   quality?: string;
@@ -450,6 +450,9 @@ export interface ImageModel {
 }
 
 export interface LLMModel {
+  provider?: "openrouter" | "codex";
+  reasoning_efforts?: string[];
+  default_effort?: string;
   role?: string;
   input_per_million?: number;
   output_per_million?: number;

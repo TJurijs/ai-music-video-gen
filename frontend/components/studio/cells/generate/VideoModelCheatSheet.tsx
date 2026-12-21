@@ -1,4 +1,5 @@
 "use client";
+import { imagePriceLabel } from "@/lib/imageModels";
 import { assistantRates } from "@/lib/assistants";
 import { Fragment, useState } from "react";
 import { ChevronDown, Search } from "lucide-react";
@@ -15,7 +16,7 @@ function OtherModels({models,modelsKind,onPickImage,onPickLLM,close}:Props) {
   const [refs, setRefs] = useState("");
   const image = modelsKind === "image";
   const list = Object.entries(image ? models.image : models.llm).filter(([key, value]) =>
-    value.available !== false && (key + " " + value.name + " " + (value.note || "") + " " + (value.role || "")).toLowerCase().includes(search.trim().toLowerCase())
+    value.available !== false && (key + " " + (value.provider ?? "openrouter") + " " + value.name + " " + (value.note || "") + " " + (value.role || "")).toLowerCase().includes(search.trim().toLowerCase())
     && (!image || !Number(refs) || (models.image[key]?.max_reference_images ?? 0) >= Number(refs)));
   const pick = image ? onPickImage : onPickLLM;
   return <div className="space-y-4">
@@ -28,13 +29,13 @@ function OtherModels({models,modelsKind,onPickImage,onPickLLM,close}:Props) {
         const info=image ? models.image[key] : undefined;
         return <div key={key} className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 text-[13px]">
           <div className="w-full sm:w-56"><div className="font-semibold">{m.name}</div>
-            <div className="mt-1 text-xs text-zinc-400">OpenRouter · {image ? [info?.resolution,info?.quality].filter(Boolean).join(" ") || "Image" : "Planning"}</div>
+            <div className="mt-1 text-xs text-zinc-400">{m.provider === "codex" ? "ChatGPT via Codex" : "OpenRouter"} · {image ? [info?.resolution,info?.quality].filter(Boolean).join(" ") || "Image" : "Planning"}</div>
           </div>
           <div className="min-w-[10rem] flex-1 text-zinc-300">{m.role || m.note || (image ? "Stills and portraits" : "Scene plans and prompts")}
             {m.role && m.note && <details className="mt-1 text-xs text-zinc-400"><summary className="cursor-pointer">Details</summary>{m.note}</details>}
           </div>
           {info && <><div className="w-32 text-xs text-zinc-300">{!info.supports_reference_images ? "Text only" : info.max_reference_images ? "Up to " + info.max_reference_images + " images" : "Refs · limit unknown"}</div>
-            <div className="w-32 font-mono text-xs text-emerald-300">~${info.price_per_image} / still{info.price_per_reference ? <div>+${info.price_per_reference} / ref</div> : null}
+            <div className="w-32 font-mono text-xs text-emerald-300">{imagePriceLabel(info)}{info.billing !== "plan" && " / still"}{info.price_per_reference ? <div>+${info.price_per_reference} / ref</div> : null}
               {info.billing === "tokens" && <div className="font-sans text-zinc-400">Token pricing</div>}</div></>}
           {!image && <div className="text-xs tabular-nums text-emerald-300">{assistantRates(models.llm[key])}</div>}
           {pick && <button className="studio-button" type="button" disabled={m.available===false} onClick={()=>{pick(key);close();}}>Use model</button>}

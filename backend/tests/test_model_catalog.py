@@ -63,6 +63,11 @@ IMAGE_CATALOG = json.loads(
 
 @pytest.mark.parametrize("config", IMAGE_MODELS.values(), ids=IMAGE_MODELS.keys())
 def test_enabled_image_models_support_their_selected_adapter(config):
+    if config["provider"] == "codex":
+        assert config["model_id"] == "chatgpt-images" and config["route"] == "image-tool"
+        assert config["billing"] == "plan" and config["price_per_image"] == 0
+        assert config["supports_reference_images"] and config["max_reference_images"] == 8
+        return
     assert config["provider"] == "openrouter"
     assert config["route"] == "images"
     upstream = IMAGE_CATALOG["models"][config["model_id"]]
@@ -137,7 +142,7 @@ def test_audio_sync_is_only_advertised_for_connected_routes():
 
 
 def test_image_and_assistant_shortlists_have_distinct_roles():
-    assert set(IMAGE_MODELS) == {"nano-banana-3", "flux-3.1-image", "gpt-image-2.6-sunburst"}
+    assert set(IMAGE_MODELS) == {"nano-banana-3", "flux-3.1-image", "gpt-image-2.6-sunburst", "chatgpt-images"}
     assert set(LLM_MODELS) == {"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium"}
     for catalog in (IMAGE_MODELS, LLM_MODELS):
         assert len({model["role"] for model in catalog.values()}) == len(catalog)

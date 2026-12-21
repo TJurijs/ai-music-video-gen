@@ -83,7 +83,8 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
         title: request.title,
         message: [
           `${report.scene_count} scene${report.scene_count === 1 ? "" : "s"} passed the readiness check.`,
-          `Estimated new provider cost: ${fmtCost(report.estimated_cost)}.`,
+          report.scenes.every(scene => scene.provider === "codex") ? null :
+            `Estimated new API cost: ${fmtCost(report.estimated_cost)}.`,
           resumeCount ? `${resumeCount} existing provider job${resumeCount === 1 ? "" : "s"} will resume without submitting a new render.` : null,
           warnings.length ? `Notes:\n• ${warnings.slice(0, 4).join("\n• ")}` : null,
           "Existing successful variants stay in history.",
@@ -107,6 +108,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
 
 
   const done = view.complete.length;
+  const hasTakes = done + view.updated.length > 0;
   const running = view.running.length;
   const busy = checking || generateBatch.isPending || !models;
   const bulkBusy = busy || dirtySceneIds.size > 0;
@@ -116,7 +118,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
     if (/^#?\d+$/.test(term)) return scene.order === Number(term.replace("#",""));
     return [scene.description, scene.lyrics_segment, scene.video_model, models?.video[scene.video_model]?.name].join(" ").toLowerCase().includes(term);
   });
-  const selected = shownScenes.find(s=>s.id===selection) || shownScenes.find(s=>s.status!=="done" || s.video_timing_stale) || shownScenes[0];
+  const selected = shownScenes.find(s=>s.id===selection) || shownScenes.find(s=>!view.complete.includes(s)) || shownScenes[0];
   useEffect(() => {
     if (!active || !selected) return;
     const url = new URL(window.location.href);
@@ -151,6 +153,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
     { key: "running", label: "In progress", count: running },
     { key: "stills", label: "Needs a still", count: view.stills.length },
     { key: "videos", label: "Ready for video", count: view.videos.length },
+    { key: "updated", label: "Updated", count: view.updated.length },
     { key: "complete", label: "Complete", count: done },
   ];
 
@@ -162,6 +165,9 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
             <div className="h-full bg-emerald-400 transition-all" style={{width: done / scenes.length * 100 + "%"}} />
           </div>
           {running>0 && <span className="flex shrink-0 items-center gap-1.5 text-xs text-accent"><Loader2 className="h-3 w-3 animate-spin"/>{running} running</span>}
+          {!!view.updated.length && <button className="flex shrink-0 items-center gap-1.5 text-xs text-sky-300" aria-pressed={filter === "updated"} onClick={()=>{setFilter(filter === "updated" ? "all" : "updated");setSearch("");}}>
+            <RefreshCw className="h-3.5 w-3.5"/>{view.updated.length} updated
+          </button>}
           {!!view.attention.length && <button className="flex items-center gap-1.5 text-xs text-amber-300" onClick={()=>{setFilter("attention");setSearch("");}}><AlertCircle className="h-3.5 w-3.5"/>{view.attention.length} need review</button>}
         </div>
         <button className="studio-button" aria-expanded={showBatch} onClick={()=>setShowBatch(!showBatch)}><Layers className="h-3.5 w-3.5"/>Batch actions<ChevronDown className={`h-3.5 w-3.5 ${showBatch?"rotate-180":""}`}/></button>
@@ -172,16 +178,23 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
           <button onClick={()=>runBulk({phase:"image",sceneIds:view.stills.map(s=>s.id),title:"Generate missing stills",confirmLabel:"Generate stills"})} disabled={bulkBusy || !view.stills.length} className="studio-button">
             <ImageIcon className="h-4 w-4"/>{view.stills.length ? "Generate missing stills · " + view.stills.length : "No missing stills"}
           </button>
+          {!!view.updated.length && <button onClick={()=>runBulk({
+            phase:"video", force:true, sceneIds:view.updated.map(s=>s.id),
+            title:"Regenerate updated scenes " + view.updated.map(s=>s.order).join(", ") + "?",
+            confirmLabel:"Regenerate updated videos",
+          })} disabled={bulkBusy || running > 0} className="studio-button">
+            <RefreshCw className="h-4 w-4"/>Regenerate updated videos · {view.updated.length}
+          </button>}
           <button onClick={()=>runBulk({phase:"video",sceneIds:view.videos.map(s=>s.id),title:"Generate ready videos",confirmLabel:"Start videos"})} disabled={bulkBusy || !view.videos.length} className="studio-primary">
             <Video className="h-4 w-4"/>{view.videos.length ? "Generate ready videos · " + view.videos.length : done===scenes.length ? "Videos complete" : "No videos ready"}
           </button>
         </div>
-      {(scenes.some((scene) => scene.reference_image_url) || done > 0) && <details className="text-xs text-zinc-500">
+      {(scenes.some((scene) => scene.reference_image_url) || hasTakes) && <details className="text-xs text-zinc-500">
         <summary className="cursor-pointer py-1">Regenerate existing work</summary>
         <p className="my-2">Creates new variants with a new provider cost. Review the estimate before confirming.</p>
         <div className="flex flex-wrap gap-2">
           <button disabled={bulkBusy || running > 0} onClick={() => runBulk({ phase: "image", sceneIds: scenes.map((scene) => scene.id), force: true, title: "Regenerate all stills", confirmLabel: "Regenerate stills" })} className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-surface-2 px-3 py-2 text-zinc-300 hover:bg-surface-3 disabled:opacity-40"><RefreshCw className="h-3 w-3" />Regenerate all stills</button>
-          {done > 0 && <button disabled={bulkBusy || running > 0} onClick={() => runBulk({ phase: "all", sceneIds: scenes.map((scene) => scene.id), force: true, title: "Regenerate every scene", confirmLabel: "Regenerate everything" })} className="rounded-lg border border-white/10 bg-surface-2 px-3 py-2 text-zinc-300 hover:bg-surface-3 disabled:opacity-40">Regenerate all stills & videos</button>}
+          {hasTakes && <button disabled={bulkBusy || running > 0} onClick={() => runBulk({ phase: "all", sceneIds: scenes.map((scene) => scene.id), force: true, title: "Regenerate every scene", confirmLabel: "Regenerate everything" })} className="rounded-lg border border-white/10 bg-surface-2 px-3 py-2 text-zinc-300 hover:bg-surface-3 disabled:opacity-40">Regenerate all stills & videos</button>}
         </div>
       </details>}
       </div>}
@@ -218,7 +231,7 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
                 : scene.reference_image_url || scene.extracted_last_frame_url;
               const active = scene.id===selected?.id;
               const waiting = scene.chain_from_prev && !image;
-              const state = view.running.includes(scene) ? "Running" : view.attention.includes(scene) ? "Review" : view.complete.includes(scene) ? "Complete" : waiting ? "Waiting" : view.stills.includes(scene) ? "Needs still" : view.videos.includes(scene) ? "Ready" : "Setup";
+              const state = view.running.includes(scene) ? "Running" : view.attention.includes(scene) ? "Review" : view.updated.includes(scene) ? "Updated" : view.complete.includes(scene) ? "Complete" : waiting ? "Waiting" : view.stills.includes(scene) ? "Needs still" : view.videos.includes(scene) ? "Ready" : "Setup";
               return <button type="button" key={scene.id} aria-current={active} onClick={()=>choose(scene.id)} title={scene.description || "Scene " + scene.order}
                 className={`flex w-48 shrink-0 items-center gap-2.5 rounded-lg border p-2 text-left transition-colors lg:w-full ${active?"border-accent/40 bg-accent/10":"border-transparent hover:bg-white/[.05]"}`}>
                 <span className="relative grid h-11 w-[68px] shrink-0 place-items-center overflow-hidden rounded-md border border-white/10 bg-surface">
@@ -228,8 +241,8 @@ export default function StepGenerateCell({ project, scenes, jobs, costs, onDirty
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5 text-[13px] font-semibold">Scene {scene.order}{dirtySceneIds.has(scene.id) && <span className="text-accent" title="Unsaved draft">●</span>}</span>
                   <span className="block truncate font-mono text-[11px] text-zinc-400">{fmt(scene.audio_start)}–{fmt(scene.audio_end)}</span>
-                  <span className={`mt-0.5 flex items-center gap-1 text-[11px] ${state==="Complete"?"text-emerald-300":state==="Review"?"text-amber-300":"text-zinc-400"}`}>
-                    {state==="Complete"?<CheckCircle2 className="h-3 w-3"/>:state==="Running"?<Loader2 className="h-3 w-3 animate-spin"/>:<Circle className="h-2.5 w-2.5"/>}{state}
+                  <span className={`mt-0.5 flex items-center gap-1 text-[11px] ${state==="Complete"?"text-emerald-300":state==="Updated"?"text-sky-300":state==="Review"?"text-amber-300":"text-zinc-400"}`}>
+                    {state==="Complete"?<CheckCircle2 className="h-3 w-3"/>:state==="Updated"?<RefreshCw className="h-3 w-3"/>:state==="Running"?<Loader2 className="h-3 w-3 animate-spin"/>:<Circle className="h-2.5 w-2.5"/>}{state}
                   </span>
                 </span>
               </button>;

@@ -56,7 +56,7 @@ def _record_failed_chat_billing(
             project_id=project_id,
             scene_id=scene_id,
             job_type=job_type,
-            provider="openrouter",
+            provider=openrouter.chat_provider(request_json),
             status="failed",
             cost_usd=cost,
             cost_detail=f"{detail} · response could not be used",
@@ -856,7 +856,7 @@ async def _generate_adaptive_batch(req, db):
         created.append(scene)
     cost, detail = pricing.llm_plan_cost()
     cost, detail, external_id, request_json = openrouter.consume_chat_billing(cost, detail)
-    db.add(GenerationJob(project_id=project.id, job_type="llm_plan", provider="openrouter", status="completed",
+    db.add(GenerationJob(project_id=project.id, job_type="llm_plan", provider=openrouter.chat_provider(request_json), status="completed",
                          cost_usd=cost, cost_detail=f"{detail} · variable-length batch ({len(created)} scenes)",
                          external_id=external_id, request_json=request_json, completed_at=datetime.utcnow()))
     db.commit()
@@ -1194,7 +1194,7 @@ async def _generate_scene_batch_impl(req: GenerateBatchRequest, db: Session):
         )
         db.add(GenerationJob(
             project_id=req.project_id, job_type="llm_plan",
-            provider="openrouter", status="completed",
+            provider=openrouter.chat_provider(request_json), status="completed",
             cost_usd=cost,
             external_id=external_id, request_json=request_json,
             cost_detail=f"{detail} · batch {req.start_index // req.batch_size + 1} ({len(created)} scenes)",
@@ -1409,7 +1409,7 @@ async def expand_prompts(
         )
         db.add(GenerationJob(
             project_id=scene.project_id, scene_id=scene.id, job_type="llm_expand",
-            provider="openrouter", status="completed",
+            provider=openrouter.chat_provider(request_json), status="completed",
             cost_usd=exp_cost, cost_detail=exp_detail,
             external_id=external_id, request_json=request_json,
             completed_at=datetime.utcnow(),
@@ -1625,7 +1625,7 @@ async def generate_continuation_prompt(
         )
         db.add(GenerationJob(
             project_id=scene.project_id, scene_id=scene.id, job_type="llm_expand",
-            provider="openrouter", status="completed",
+            provider=openrouter.chat_provider(request_json), status="completed",
             cost_usd=exp_cost,
             external_id=external_id, request_json=request_json,
             cost_detail=f"{exp_detail} · continuation (vision-grounded on prev last frame)",
@@ -1714,7 +1714,7 @@ async def soften_scene_prompt(
     )
     db.add(GenerationJob(
         project_id=scene.project_id, scene_id=scene_id, job_type="llm_expand",
-        provider="openrouter", status="completed",
+        provider=openrouter.chat_provider(request_json), status="completed",
         external_id=external_id, request_json=request_json,
         cost_usd=cost, cost_detail=f"Soften {req.field} — {detail}",
         completed_at=datetime.utcnow(),
