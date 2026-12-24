@@ -78,6 +78,11 @@ if (-not (Test-Path -LiteralPath $nodeModulesDir -PathType Container) -or $packa
     }
 }
 
+if (-not (Test-Path -LiteralPath (Join-Path $backendDir "musicvideo.db"))) {
+    & $pythonExe (Join-Path $projectRoot "studio.py") bootstrap
+    Assert-NativeSuccess "Portable project setup"
+}
+
 $backendProcess = $null
 $frontendProcess = $null
 

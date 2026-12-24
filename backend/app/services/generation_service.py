@@ -33,7 +33,7 @@ from app.services.reference_inputs import explicit_references, unique_paths, ref
 # These are saved request labels, never submit targets. Older paid jobs
 # still need the same duration checks when retrieving their results.
 _FRAME_AUDIO_RESULTS = frozenset(FAL_FRAME_AUDIO_ROUTES.values()) | {
-    "wan-i2v-audio", "h3-max-audio", "h3-max-lip-sync", "seedance-2.6-fal-audio",
+    "wan-i2v-audio", "h3-max-lip-sync", "seedance-2.6-fal-audio",
     "seedance-2.5-flash-fal-audio", "seedance-2.5-fal-audio",
 }
 
@@ -1250,7 +1250,7 @@ def _frame_audio_request_settings(scene: Scene, db: Session, model_cfg: dict) ->
 
 def _validate_frame_audio_prompt(prompt: str, model_cfg: dict, duration: int) -> None:
     mode = model_cfg.get("audio_input_mode")
-    if mode == "h3_turbo" and len(prompt) > 50000:
+    if mode in ("h3_turbo", "h3_max") and len(prompt) > 50000:
         raise RuntimeError("H3 Max accepts at most 50,000 prompt characters including the visual style.")
     if mode == "h3_director":
         from app.services import fal_director
@@ -1402,7 +1402,7 @@ async def _generate_video_fal_frame_audio(
                 submission = await fal_client.submit_ltx_audio_video(
                     **common, aspect_ratio=aspect,
                 )
-            elif mode == "h3_turbo":
+            elif mode in ("h3_turbo", "h3_max"):
                 submission = await fal_client.submit_h3_max_video(
                     **common, duration=duration, resolution=resolution, end_image_url=end_url,
                 )

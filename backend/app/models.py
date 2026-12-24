@@ -44,6 +44,14 @@ class Project(SQLModel, table=True):
     )
 
 
+class ProjectRepository(SQLModel, table=True):
+    """Local receipt for a verified project snapshot. Never includes Git credentials."""
+    project_id: int = Field(primary_key=True, foreign_key="project.id", ondelete="CASCADE")
+    repository: str
+    revision: str
+    fingerprint: str
+
+
 class Song(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)

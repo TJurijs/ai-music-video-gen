@@ -68,6 +68,10 @@ if [[ ! -d "$NODE_MODULES" || "$PACKAGE_HASH" != "$INSTALLED_PACKAGE_HASH" ]]; t
   printf '%s\n' "$PACKAGE_HASH" > "$PACKAGE_MARKER"
 fi
 
+if [[ ! -f "$BACKEND_DIR/musicvideo.db" ]]; then
+  "$VENV_PYTHON" "$PROJECT_ROOT/studio.py" bootstrap
+fi
+
 backend_pid=""
 frontend_pid=""
 

@@ -7,10 +7,10 @@ from app.services import fal_client
 
 
 @pytest.mark.asyncio
-async def test_h3_max_sends_exact_frame_fields_and_target_song(monkeypatch):
+@pytest.mark.parametrize("model_id", ["minimax/h3-max/image-to-video", "minimax/h3-max-turbo/image-to-video"])
+async def test_h3_max_sends_exact_frame_fields_and_target_song(monkeypatch, model_id):
     submit = AsyncMock(return_value={"request_id": "h3"})
     monkeypatch.setattr(fal_client, "submit", submit)
-    model_id = "minimax/h3-max-turbo/image-to-video"
 
     assert await fal_client.submit_h3_max_video(
         model_id, "A duet", "opening", "song", 8.5, "1080p", end_image_url="closing",

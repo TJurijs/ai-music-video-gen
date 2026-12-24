@@ -79,6 +79,10 @@ desktop.ini
 
 # ─── Local agent / tool state ────────────────────────────────
 .codex-tmp/
+# Portable projects contain original audio and artwork. Keep private checkouts
+# and any default export out of the application repository.
+/private-workspaces/
+/studio-project/
 # `.claude/settings.json` and `launch.json` are SHARED config (project-
 # wide permissions + Claude Code Preview launch definitions). Keep them
 # in the repo so a fresh clone works. Only the local overrides and

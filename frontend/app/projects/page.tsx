@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import StudioMark from "@/components/studio/StudioMark";
+import ProjectRepoLink from "@/components/studio/ProjectRepoLink";
 import { Film, Plus, ArrowUpRight, Search, Trash2, Wand2, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { portraitCover } from "@/lib/projectMedia";
@@ -227,6 +228,7 @@ function ProjectCard({ project, onDelete }: {
         className="min-w-0 max-w-full flex-1 rounded-md border border-white/10 bg-surface px-2 py-1.5 text-xs text-zinc-200">
         {versions.map(v => <option value={v.id} key={v.id}>{v.name} · {v.scene_count} scenes</option>)}
       </select> : <span className="text-xs text-zinc-400">{new Date(project.created_at).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})}</span>}
+      {current.has_repository && <ProjectRepoLink id={current.id} compact />}
       <button type="button" className="rounded-md p-2 text-zinc-500 hover:bg-red-400/10 hover:text-red-300" onClick={()=>onDelete(current.id,current.name)} aria-label={"Delete " + title} title={"Delete " + title}><Trash2 className="h-4 w-4"/></button>
     </div>
   </article>;

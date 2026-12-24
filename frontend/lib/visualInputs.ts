@@ -1,6 +1,18 @@
 import type { ModelsConfig, Scene, VisualInputCrop, VisualInputPurpose, VisualReferenceRole, VisualReferenceUsage } from "./types";
 import { videoCapabilities, videoProviderLabel } from "./videoModels";
 
+/** A pinned ending can differ from every image version, even in its source scene. */
+export function initialFrameSource(scene: Scene, scenes: Scene[], purpose: VisualInputPurpose) {
+  if (purpose === "last_frame" && scene.target_end_frame_url) {
+    return { kind: "scene_end" as const, id: scene.id };
+  }
+  const still = (purpose === "last_frame" && scenes.find(s => s.order === scene.order + 1 && s.reference_image_url))
+    || (purpose !== "reference" && scene.reference_image_url && scene)
+    || scenes.find(s => s.id !== scene.id && s.reference_image_url)
+    || scenes.find(s => s.reference_image_url);
+  return { kind: still ? "scene_image" as const : "upload" as const, id: still?.id ?? null };
+}
+
 /** Explain the actual saved route; never silently switch mode or drop an image. */
 export function visualInputUnavailableReason(
   scene: Scene, models: ModelsConfig, purpose: VisualInputPurpose,

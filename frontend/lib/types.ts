@@ -1,6 +1,13 @@
+export type ProjectRepository = {
+  repository: string;
+  revision: string;
+  state: "synced" | "changed" | "unverified";
+};
+
 export interface Project {
+  has_repository?: boolean;
   cover_url?: string | null;
-  plan_versions?: {id: number; name: string; scene_count: number; scenes_done: number; cover_url?: string | null}[];
+  plan_versions?: {id: number; name: string; scene_count: number; scenes_done: number; cover_url?: string | null; has_repository?: boolean}[];
   plan_version_root_id?: number | null;
   plan_version_name?: string | null;
   default_image_model?: string;
@@ -157,7 +164,7 @@ export interface SceneVisualReference {
   label: string;
   view: "front" | "additional";
   url: string;
-  source_kind: "upload" | "scene_image" | "video_frame" | "portrait" | "generated_image";
+  source_kind: "upload" | "scene_image" | "scene_end" | "video_frame" | "portrait" | "generated_image";
   source_generation_job_id?: number | null;
   source_scene_id?: number | null;
   source_asset_id?: number | null;
@@ -169,7 +176,7 @@ export interface SceneVisualReference {
 }
 
 export interface VisualInputRequest {
-  source_kind: "upload" | "scene_image" | "video_frame" | "portrait" | "generated_image";
+  source_kind: "upload" | "scene_image" | "scene_end" | "video_frame" | "portrait" | "generated_image";
   source_generation_job_id?: number;
   source_scene_id?: number;
   source_asset_id?: number;
@@ -387,7 +394,7 @@ export interface VideoModel {
   fal_audio_model_id?: string;
   provider?: "openrouter" | "fal";
   requires_audio_input?: boolean;
-  audio_input_mode?: "wan_r2v" | "ltx_a2v" | "h3_director" | "h3_turbo";
+  audio_input_mode?: "wan_r2v" | "ltx_a2v" | "h3_director" | "h3_turbo" | "h3_max";
   audio_durations?: number[];
   audio_aspects?: string[];
   audio_resolutions?: string[];

@@ -44,14 +44,14 @@ def test_snapshot_overrides_billing_label_and_current_scene(test_engine):
 def test_legacy_labels_distinguish_tiers_and_do_not_reassign_retired_models(test_engine):
     with Session(test_engine) as db:
         project, scene = _project_scene(db)
-        for label in ("LTX 2.5 Fast × 15s", "LTX 2.5 Pro × 8s", "H3 Max Turbo × 8s",
+        for label in ("LTX 2.5 Fast × 15s", "LTX 2.5 Pro × 8s", "H3 Max Turbo × 8s", "H3 Max × 8s",
                       "H3 Max Director × 60s", "HappyWan Prime × 15s"):
             _job(db, project, scene, cost_detail=label)
         # A saved retired model key wins over any potentially ambiguous billing label.
         _job(db, project, scene, cost_detail="HappyWan × 15s",
-             request_json=json.dumps({"model_key": "happywan-prime"}))
+             request_json=json.dumps({"model_key": "wan-2.7"}))
         inventory = build_video_inventory(db)
-        for key in ("ltx-2.5-fast", "ltx-2.5-pro", "h3-max-turbo", "h3-max-director"):
+        for key in ("ltx-2.5-fast", "ltx-2.5-pro", "h3-max", "h3-max-turbo", "h3-max-director", "happywan-prime"):
             assert inventory[key]["history"]["attempts"] == 1
         assert inventory["happywan"]["history"]["attempts"] == 0
 

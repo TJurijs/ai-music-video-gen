@@ -1,5 +1,5 @@
 import type {
-  Project, Song, Scene, SceneAsset, Character, GenerationJob, ModelsConfig,
+  Project, ProjectRepository, Song, Scene, SceneAsset, Character, GenerationJob, ModelsConfig,
   ProjectCosts, GenerationPhase, GenerationPreflight, VisualInputRequest,
   ReferenceImage, ReferenceImageGuide, ReferenceImageGenerationRequest,
 } from "./types";
@@ -116,6 +116,7 @@ export const api = {
     status: () => request<{ openrouter: boolean; fal: boolean }>("/providers"),
   },
   projects: {
+    repository: (id: number) => request<ProjectRepository | null>(`/projects/${id}/repository`),
     list: () => request<Project[]>("/projects"),
     listPlanVersions: (id: number) => request<{ id: number; name: string; scene_count: number }[]>(`/projects/${id}/plan-versions`),
     createPlanVersion: (id: number, name: string, copyScenes: boolean) =>

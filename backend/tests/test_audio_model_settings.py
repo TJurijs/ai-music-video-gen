@@ -32,16 +32,27 @@ def _scene(db, *, aspect="16:9", **overrides):
 
 
 @pytest.mark.parametrize("resolution", ["480p", "768p", "1080p"])
-def test_turbo_can_select_15_seconds_with_song_sync(test_engine, resolution):
+def test_switch_h3_tiers_preserves_frames_song_and_timing(test_engine, resolution, tmp_path, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
     with Session(test_engine) as db:
-        scene = _scene(db, video_model="happywan", audio_sync_enabled=False)
-        result = update_scene(scene.id, SceneUpdate(
+        opening, closing = tmp_path / "first.png", tmp_path / "last.png"
+        opening.touch()
+        closing.touch()
+        scene = _scene(db, video_model="happywan", audio_sync_enabled=False,
+                       reference_image_path=str(opening), target_end_frame_path=str(closing))
+        update_scene(scene.id, SceneUpdate(
             video_model="h3-max-turbo", audio_sync_enabled=True, resolution=resolution,
         ), db)
-        assert result["video_model"] == "h3-max-turbo"
-        assert result["audio_sync_enabled"] is True
-        assert result["duration"] == 15
-        assert result["resolution"] == resolution
+        for model in ("h3-max", "h3-max-turbo"):
+            result = update_scene(scene.id, SceneUpdate(video_model=model), db)
+            assert result["video_model"] == model
+            assert result["audio_sync_enabled"] is True
+            assert result["duration"] == 15 and result["audio_start"] == 30
+            assert result["resolution"] == resolution
+            assert scene.reference_image_path == str(opening)
+            assert scene.target_end_frame_path == str(closing)
+            assert scene.video_prompt == "Original motion"
 
 
 @pytest.mark.parametrize("scene_values,payload,expected_message", [

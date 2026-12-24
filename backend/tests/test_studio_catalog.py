@@ -31,18 +31,18 @@ def test_catalog_hides_retired_models_and_reports_session_minimum():
 
 def test_catalog_roles_and_combinations():
     api = catalog_api()
-    for kind, count in (("image", 4), ("llm", 3), ("video", 9)):
+    for kind, count in (("image", 4), ("llm", 3), ("video", 13)):
         rows = actions.models(api, kind=kind)["matches"]
         assert len({m["id"] for m in rows}) == count
         assert all(m["role"] for m in rows)
     def matching(**kw):
         return {r["id"] for r in actions.models(api, **kw)["matches"]}
-    assert matching(audio=True, first=True, last=True, seconds=8) == {"h3-max-turbo", "h3-max-director"}
-    assert matching(audio=True, characters=True) == {"happywan"}
-    assert matching(first=True, characters=True, last=True) == {"kling-o3-pro-fal"}
+    assert matching(audio=True, first=True, last=True, seconds=8) == {"h3-max-turbo", "h3-max", "h3-max-director"}
+    assert matching(audio=True, characters=True) == {"happywan", "happywan-prime"}
+    assert matching(first=True, characters=True, last=True) == {"kling-o3-standard-fal", "kling-o3-pro-fal"}
     assert not matching(first=True, characters=True, audio=True)
     assert matching(driven=True, seconds=18) == {"ltx-2.5-fast", "h3-max-director"}
-    assert matching(search="entrances") == {"kling-o3-pro-fal"}
+    assert matching(search="entrances") == {"kling-o3-standard-fal", "kling-o3-pro-fal"}
     assert actions.check_plan(api, 1)["issues"] == []
     issue, = actions.check_plan(catalog_api(video_model="ltx-2.5-pro", duration=8, audio_sync_enabled=True), 1)["issues"]
     assert issue["scene"] == 1 and "Closing target" in issue["issue"]

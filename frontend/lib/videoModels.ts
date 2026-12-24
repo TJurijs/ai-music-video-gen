@@ -39,7 +39,7 @@ export function billableVideoSeconds(duration: number, route: Pick<VideoCapabili
 
 export function audioUsesFirstFrame(model: VideoModel | undefined): boolean {
   if (model?.routes) return !!model.routes.find(route => route.mode === "audio")?.firstFrame;
-  return model?.audio_input_mode === "ltx_a2v" || model?.audio_input_mode === "h3_turbo" || model?.audio_input_mode === "h3_director";
+  return ["ltx_a2v", "h3_turbo", "h3_max", "h3_director"].includes(model?.audio_input_mode ?? "");
 }
 
 /** Match the connected backend end-frame route, rather than provider-only flags. */

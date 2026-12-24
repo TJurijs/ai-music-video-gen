@@ -19,6 +19,7 @@ import { songPosition, versionHref } from "@/lib/planVersions";
 import { nextStep, stage } from "@/lib/studioWorkflow";
 import { archivedPortraits, hasEarlierPlanMedia } from "@/lib/projectMedia";
 import StudioMark from "./StudioMark";
+import ProjectRepoLink from "./ProjectRepoLink";
 import ModelsButton from "./ModelsButton";
 import ProjectDefaults from "./ProjectDefaults";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -157,7 +158,10 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
               <span className="truncate text-[15px] font-semibold tracking-tight">{project.name}</span>
               <Pencil className="h-3 w-3 shrink-0 text-zinc-500 group-hover:text-accent"/>
             </button>
-            <p className="truncate text-xs text-zinc-400">{project.aspect_ratio}{song?.duration ? " · " + formatDuration(song.duration) : ""}</p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
+              <span>{project.aspect_ratio}{song?.duration ? " · " + formatDuration(song.duration) : ""}</span>
+              {project.has_repository && <ProjectRepoLink id={project.id} dirty={dirty} />}
+            </div>
           </div>
           {versions.isError && !versions.data
             ? <button className="studio-button order-last basis-full text-amber-300 lg:order-none lg:basis-auto" onClick={() => versions.refetch()}>Versions unavailable · Retry</button>

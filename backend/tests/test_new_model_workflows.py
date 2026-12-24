@@ -20,8 +20,10 @@ from app.services import generation_service, openrouter
 
 NEW_MODELS = [
     ("happywan", "alibaba/happywan", "720p", 0.5),
+    ("happywan-prime", "alibaba/happywan-prime", "4K", 2.55),
     ("seedance-2.6", "bytedance/seedance-2.6", "1080p", 3.1104),
     ("grok-imagine-video-1.5-lite", "x-ai/grok-imagine-video-1.5-lite", "480p", 0.11),
+    ("grok-imagine-video-1.5", "x-ai/grok-imagine-video-1.5", "720p", 0.71),
 ]
 
 
@@ -123,7 +125,7 @@ async def test_new_models_submit_selected_frame_and_match_preflight_pricing(
         # HappyWan has a separate fal audio-reference route. This regression
         # deliberately selects its standard OpenRouter route. Unsupported
         # models must still warn about stale audio-sync preferences.
-        scene.audio_sync_enabled = model != "happywan"
+        scene.audio_sync_enabled = model not in ("happywan", "happywan-prime")
         db.add(scene)
         db.commit()
         report = generation_service.scene_generation_preflight(scene, db, phase="video")
@@ -167,6 +169,8 @@ async def test_new_models_submit_selected_frame_and_match_preflight_pricing(
 
 @pytest.mark.parametrize("model,provider_id", [
     ("happywan", "alibaba/happywan"),
+    ("happywan-prime", "alibaba/happywan-prime"),
+    ("grok-imagine-video-1.5", "x-ai/grok-imagine-video-1.5"),
     ("seedance-2.6", "bytedance/seedance-2.6"),
 ])
 @pytest.mark.asyncio
@@ -239,7 +243,7 @@ async def test_invalid_4k_stops_instead_of_submitting_lower_resolution(
         assert not submitted_payloads
 
 
-@pytest.mark.parametrize("model", ["wan-2.7", "wan-3.0", "h3-max", "seedance-2.5-fal", "kling-o3-standard-fal", "veo-3.1"])
+@pytest.mark.parametrize("model", ["wan-2.7", "wan-3.0", "seedance-2.5-fal", "veo-3.1"])
 @pytest.mark.asyncio
 async def test_retired_model_does_not_submit_or_pay_for_still(test_engine, tmp_path, submitted_payloads, model):
     with Session(test_engine) as db:
@@ -253,7 +257,7 @@ async def test_retired_model_does_not_submit_or_pay_for_still(test_engine, tmp_p
         assert not submitted_payloads and not scene.audio_sync_enabled
 
 
-@pytest.mark.parametrize("model", ["happywan", "seedance-2.6"])
+@pytest.mark.parametrize("model", ["happywan", "happywan-prime", "grok-imagine-video-1.5", "seedance-2.6"])
 @pytest.mark.asyncio
 async def test_selected_end_frame_reaches_provider(test_engine, tmp_path, submitted_payloads, model):
     with Session(test_engine) as db:

@@ -38,8 +38,8 @@ def make_scene(db, tmp_path, model="ltx-2.5-fast", *, chained=False, duration=15
         project_id=project.id, order=2 if chained else 1,
         audio_start=15 if chained else 0, audio_end=(15 if chained else 0) + duration,
         reference_image_path=str(still), video_model=model,
-        resolution="1080p" if model in ("ltx-2.5-fast", "h3-max-turbo", "kling-o3-pro-fal") else "720p",
-        audio_sync_enabled=model == "h3-max-turbo", chain_from_prev=chained,
+        resolution="1080p" if model in ("ltx-2.5-fast", "h3-max-turbo", "h3-max", "kling-o3-pro-fal") else "720p",
+        audio_sync_enabled=model in ("h3-max-turbo", "h3-max"), chain_from_prev=chained,
         video_prompt="Alex moves to the song", video_reference_mode="frame",
     )
     db.add(scene)
@@ -160,6 +160,7 @@ async def test_song_route_submits_exact_contract_and_frame_and_price(
 @pytest.mark.parametrize("model,route,cost,anchoring", [
     ("h3-max-director", "h3-director-audio", 9.60, "exact"),
     ("h3-max-turbo", "h3-max-turbo-audio", 0.64, "exact"),
+    ("h3-max", "h3-max-audio", 1.28, "exact"),
 ])
 @pytest.mark.asyncio
 async def test_new_fal_models_preserve_both_anchors_and_song(
@@ -281,10 +282,10 @@ async def test_recovery_retrieves_saved_route_without_second_charge(
     ("seedance-2.6-fal", "seedance-2.6-fal-audio"),
 ])
 @pytest.mark.asyncio
-async def test_retired_fal_model_finishes_saved_job_without_resubmitting(
+async def test_previously_retired_fal_model_finishes_saved_job_without_resubmitting(
     test_engine, tmp_path, fal_transport, model, route,
 ):
-    assert model not in VIDEO_MODELS
+    assert (model in VIDEO_MODELS) == (model == "h3-max")
     with Session(test_engine) as db:
         scene = make_scene(db, tmp_path, model)
         job = GenerationJob(

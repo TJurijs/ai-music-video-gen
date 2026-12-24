@@ -51,7 +51,7 @@ class VisualInputOptions(BaseModel):
 
 
 class VisualInputRequest(VisualInputOptions):
-    source_kind: Literal["scene_image", "video_frame", "portrait", "generated_image"]
+    source_kind: Literal["scene_image", "scene_end", "video_frame", "portrait", "generated_image"]
     source_generation_job_id: int | None = Field(default=None, gt=0)
     source_scene_id: int | None = Field(default=None, gt=0)
     source_asset_id: int | None = Field(default=None, gt=0)
@@ -81,7 +81,9 @@ class VisualInputRequest(VisualInputOptions):
                 raise ValueError("Scene sources cannot also select a character portrait.")
             if self.source_kind == "video_frame" and self.timestamp_seconds is None:
                 raise ValueError("Choose a time in the source video.")
-            if self.source_kind == "scene_image" and self.timestamp_seconds is not None:
+            if self.source_kind == "scene_end" and (not self.source_scene_id or self.source_asset_id):
+                raise ValueError("Choose the scene with the saved ending target.")
+            if self.source_kind != "video_frame" and self.timestamp_seconds is not None:
                 raise ValueError("A scene image cannot select a video timestamp.")
         return self
 
@@ -114,6 +116,12 @@ def resolve_visual_source(db: Session, target: Scene, request: VisualInputReques
             raise HTTPException(404, "Choose a completed AI reference image from this project.")
         source = VisualSource(file_path=job.result_path or "", source_kind="generated_image",
                               label=snapshot.get("label") or "AI image", source_generation_job_id=job.id)
+    elif request.source_kind == "scene_end":
+        scene = db.get(Scene, request.source_scene_id)
+        if not scene or scene.project_id != target.project_id:
+            raise HTTPException(404, "The ending must belong to this project.")
+        source = VisualSource(file_path=scene.target_end_frame_path or "", source_kind="scene_end",
+                              label=f"Scene {scene.order} · last frame", source_scene_id=scene.id)
     elif request.source_kind == "portrait":
         portrait = db.get(CharacterAsset, request.portrait_asset_id) if request.portrait_asset_id else None
         if request.portrait_asset_id and not portrait:

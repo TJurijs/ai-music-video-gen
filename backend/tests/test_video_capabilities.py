@@ -13,8 +13,9 @@ def route(key, mode):
     return next(item for item in video_capability_routes(VIDEO_MODELS[key]) if item["mode"] == mode)
 
 
-def test_happywan_same_model_has_distinct_connected_input_combinations():
-    frame, character, audio = (route("happywan", mode) for mode in ("frame", "character", "audio"))
+@pytest.mark.parametrize("key", ["happywan", "happywan-prime"])
+def test_happywan_same_model_has_distinct_connected_input_combinations(key):
+    frame, character, audio = (route(key, mode) for mode in ("frame", "character", "audio"))
     assert frame["provider"] == character["provider"] == "openrouter"
     assert frame["firstFrame"] and frame["lastFrame"] and not frame["characterReferences"]
     assert character["characterReferences"] and not character["firstFrame"] and not character["lastFrame"]
@@ -27,7 +28,7 @@ def test_happywan_same_model_has_distinct_connected_input_combinations():
 
 @pytest.mark.parametrize("key,has_end_frame", [
     ("ltx-2.5-fast", False), ("ltx-2.5-pro", False),
-    ("h3-max-director", True), ("h3-max-turbo", True),
+    ("h3-max-director", True), ("h3-max-turbo", True), ("h3-max", True),
 ])
 def test_frame_audio_routes_advertise_supported_frames_without_separate_portraits(key, has_end_frame):
     audio = route(key, "audio")
@@ -59,6 +60,10 @@ def test_only_implemented_end_frame_connection_is_advertised():
         for item in video_capability_routes(cfg) if item["lastFrame"]
     }
     assert connected == {
+        ("happywan-prime", "openrouter", "frame"),
+        ("grok-imagine-video-1.5", "openrouter", "frame"),
+        ("h3-max", "fal", "audio"),
+        ("kling-o3-standard-fal", "fal", "frame"),
         ("happywan", "openrouter", "frame"),
         ("seedance-2.6", "openrouter", "frame"),
         ("h3-max-director", "fal", "audio"),
@@ -150,9 +155,9 @@ async def test_catalog_serializes_connected_routes_from_app_contract(test_engine
     monkeypatch.setattr(database, "engine", test_engine)
     catalog = await list_models()
     assert set(catalog["video"]) == set(VIDEO_MODELS) == {
-        "grok-imagine-video-1.5-lite", "happywan", "seedance-2.6",
-        "kling-v4-fal", "kling-o3-pro-fal", "ltx-2.5-fast", "ltx-2.5-pro",
-        "h3-max-turbo", "h3-max-director",
+        "grok-imagine-video-1.5-lite", "grok-imagine-video-1.5", "happywan", "happywan-prime", "seedance-2.6",
+        "kling-v4-fal", "kling-o3-standard-fal", "kling-o3-pro-fal", "ltx-2.5-fast", "ltx-2.5-pro",
+        "h3-max-turbo", "h3-max", "h3-max-director",
     }
     assert Project(name="New").default_video_model == "happywan"
     assert all(item["routes"] for item in catalog["video"].values())
@@ -161,6 +166,9 @@ async def test_catalog_serializes_connected_routes_from_app_contract(test_engine
             assert item["voiceReference"] is False
             assert item["audioReference"] is (item["audioRole"] != "none")
     assert route("h3-max-turbo", "audio")["audioRole"] == "drive"
+    assert route("h3-max", "audio")["audioRole"] == "drive"
+    assert route("grok-imagine-video-1.5", "character")["maxReferenceImages"] == 14
+    assert route("grok-imagine-video-1.5", "frame")["lastFrame"]
     assert route("happywan", "audio")["audioRole"] == "reference"
     assert route("happywan", "audio")["maxReferenceImages"] == 50
     assert route("happywan", "character")["maxReferenceImages"] == 50

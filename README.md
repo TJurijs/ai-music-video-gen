@@ -247,9 +247,45 @@ The same checks run in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 - Generated media: `backend/storage/` unless `STORAGE_DIR` overrides it
 - Automatic migration backups: `backend/backups/`
 
-Database paths are local-machine paths. Copying only the database to another
-machine does not copy its media; migrate the database and storage directory
-together.
+The database contains machine-specific paths. Keep the database and storage
+together for a full local backup.
+
+### Move an editable project without videos
+
+Start Studio to install its dependencies. Use `studio.cmd projects` to find
+the plan ID. Export a single plan inside a separate **private** Git checkout.
+Here is an example using a private repo you already own.
+
+```powershell
+git clone https://github.com/OWNER/PRIVATE-REPO.git private-workspaces/my-film
+.\studio.cmd pack 16 --folder private-workspaces/my-film/studio-project
+git -C private-workspaces/my-film add -- studio-project
+git -C private-workspaces/my-film commit -m "Save editable project"
+git -C private-workspaces/my-film push origin main
+.\studio.cmd link-repo 16 --folder private-workspaces/my-film/studio-project
+```
+
+Replace 16 with the project ID on this machine. Review staged files before
+committing. The export contains the song, analysis, cast, stills, saved endings,
+references, image and prompt history, and generation settings. Videos, provider
+jobs, account connections, and keys stay local. Each distinct media file is
+stored once. Older media is retained when you update an export.
+
+For a fresh installation, clone the private repo into `private-workspaces/my-film`
+before launching Studio. The launcher imports a single bundled project on first
+start. A checkout with its own `studio-project/project.json` takes precedence.
+With an existing library, run the following command and refresh Projects.
+
+```powershell
+.\studio.cmd restore --folder private-workspaces/my-film/studio-project
+```
+
+Restore always adds a new, independent project. On macOS or Linux, replace
+`.\studio.cmd` with `python3 studio.py`. Add your own keys in Connections for
+generation. The GitHub badge compares saved project data with the last linked
+`origin/main` snapshot. It uses local Git information during restore or
+`link-repo`. It never pushes automatically or polls GitHub for remote changes.
+Use the pack, commit, push and link steps again to save later edits.
 
 ## Code map
 

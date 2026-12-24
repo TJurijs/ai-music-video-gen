@@ -19,7 +19,7 @@ from app.routers import scenes
 from app.routers import visual_inputs as router
 from app.services.media_files import probe_media
 from app.services.visual_references import (
-    NormalizedCrop, VisualInputRequest, VisualSource, create_visual_snapshot, visual_reference_to_dict,
+    NormalizedCrop, VisualInputRequest, VisualSource, create_visual_snapshot, resolve_visual_source, visual_reference_to_dict,
 )
 
 
@@ -57,6 +57,20 @@ def seed(db, tmp_path):
 
 def request(asset, **changes):
     return VisualInputRequest(source_kind="scene_image", source_asset_id=asset.id, label="The alley", **changes)
+
+
+def test_saved_ending_is_not_an_opening_or_a_foreign_source(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    with Session(test_engine) as db:
+        source, target, foreign, assets = seed(db, tmp_path)
+        source.target_end_frame_path = assets[0].file_path
+        data = VisualInputRequest(source_kind="scene_end", source_scene_id=source.id)
+        assert resolve_visual_source(db, target, data).file_path == assets[0].file_path
+        assert resolve_visual_source(db, source, data).file_path != source.reference_image_path
+        with pytest.raises(HTTPException, match="project"):
+            resolve_visual_source(db, foreign, data)
+        with pytest.raises(ValidationError):
+            VisualInputRequest(source_kind="scene_end", source_scene_id=source.id, source_asset_id=assets[0].id)
 
 
 def state(db):

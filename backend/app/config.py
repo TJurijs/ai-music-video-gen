@@ -78,6 +78,59 @@ def _song_only(endpoint: str, mode: str, rates: dict[str, float]) -> dict:
     }
 
 
+def _happywan(*, prime: bool) -> dict:
+    rates = ({"480p": 0.068, "720p": 0.14, "1080p": 0.28, "4K": 0.51} if prime
+             else {"480p": 0.05, "720p": 0.10, "1080p": 0.20})
+    return {
+        "name": "HappyWan Prime" if prime else "HappyWan",
+        "model_id": "alibaba/happywan-prime" if prime else "alibaba/happywan",
+        "category": "general", "role": "Long shots and refs up to 4K" if prime else "Long shots and cast refs",
+        "tier": "premium" if prime else "mid",
+        "tagline": "Use frame targets or guide the cast and setting with references for up to 45 seconds",
+        "durations": list(range(2, 46)), "max_duration": 45, "aspects": _WIDE_ASPECTS,
+        **_frame_rates(rates),
+        "supports_first_frame": True, "supports_last_frame": True,
+        "supports_reference_images": True, "max_reference_images": 50,
+        "supports_audio_input": True, "audio_reference_support": "app",
+        "audio_input_mode": "wan_r2v",
+        "fal_r2v_model_id": "alibaba/happy-wan/" + ("prime/" if prime else "") + "reference-to-video",
+        "audio_resolutions": list(rates), "audio_pricing": rates,
+        "audio_note": "The song guides movement through fal. Vocal timing can vary. The model chooses the framing.",
+        "reference_note": "Choose frame targets or up to 50 reference images. In song mode the scene still counts as a reference.",
+    }
+
+
+def _kling_o3(variant: str, resolution: str, rate: float) -> dict:
+    return {
+        "name": f"Kling O3 {variant}", "provider": "fal",
+        "model_id": f"fal-ai/kling-video/o3/{variant.lower()}/reference-to-video", "fal_kling_mode": "o3",
+        "category": "references", "role": f"Character entrances · {resolution}", "tier": "mid",
+        "tagline": "Bring a character into an established shot with a separate portrait",
+        "durations": list(range(3, 16)), "max_duration": 15,
+        "aspects": ["16:9", "9:16", "1:1"], **_frame_rates({resolution: rate}),
+        "supports_first_frame": True, "supports_last_frame": True, "supports_reference_images": True,
+        "reference_note": "Combine frames with individual images or multi-view Elements. Up to 4 inputs total, including at most 3 Elements.",
+        "note": "One portrait works for a later entrance. Add extra views to create a character Element.",
+    }
+
+
+def _h3_short(*, turbo: bool) -> dict:
+    endpoint = "minimax/h3-max-turbo/image-to-video" if turbo else "minimax/h3-max/image-to-video"
+    rates = {"480p": 0.025, "768p": 0.04, "1080p": 0.08} if turbo else {"480p": 0.05, "768p": 0.08, "1080p": 0.16}
+    return {
+        "name": "H3 Max Turbo" if turbo else "H3 Max", "category": "performance",
+        "role": "Singing with frame targets" if turbo else "Full model with frame targets",
+        "tier": "cheap" if turbo else "premium",
+        "tagline": "Drive a short performance with the song, a motion prompt and an optional last frame",
+        **_song_only(endpoint, "h3_turbo" if turbo else "h3_max", rates),
+        "supports_first_frame": True, "supports_last_frame": True,
+        "supports_audio_end_frame": True, "frame_anchoring": "exact",
+        "durations": list(range(2, 16)), "max_duration": 15, "aspects": _WIDE_ASPECTS,
+        "audio_note": "The song excerpt drives the performance. Keep the singers visible in the opening frame.",
+        "note": "1080p refines a 768p render. Check facial movement and vocal timing on a short test.",
+    }
+
+
 VIDEO_MODELS = {
     "grok-imagine-video-1.5-lite": {
         "name": "Grok Imagine Video 1.5 Lite", "model_id": "x-ai/grok-imagine-video-1.5-lite",
@@ -91,31 +144,22 @@ VIDEO_MODELS = {
         "reference_note": "Put all visible characters in the first frame.",
         "note": "The 1080p option upscales 720p. Each input image adds $0.01.",
     },
-    "kling-o3-pro-fal": {
-        "name": "Kling O3 Pro", "provider": "fal",
-        "model_id": "fal-ai/kling-video/o3/pro/reference-to-video", "fal_kling_mode": "o3",
-        "category": "references", "role": "Character entrances", "tier": "mid",
-        "tagline": "Bring a character into an established shot with a separate portrait",
-        "durations": list(range(3, 16)), "max_duration": 15,
-        "aspects": ["16:9", "9:16", "1:1"], **_frame_rates({"1080p": 0.112}),
+    "grok-imagine-video-1.5": {
+        "name": "Grok Imagine Video 1.5", "model_id": "x-ai/grok-imagine-video-1.5",
+        "category": "general", "role": "Short shots with references", "tier": "mid",
+        "tagline": "Compare against Lite with one still, or add an ending target",
+        "durations": list(range(1, 16)), "max_duration": 15,
+        "aspects": [*_WIDE_ASPECTS, "3:2", "2:3", "5:2"],
+        **_frame_rates({"480p": 0.08, "720p": 0.14, "1080p": 0.25}),
+        "input_image_price": 0.01, "max_reference_images": 14,
         "supports_first_frame": True, "supports_last_frame": True, "supports_reference_images": True,
-        "reference_note": "Combine frames with individual images or multi-view Elements. Up to 4 inputs total, including at most 3 Elements.",
-        "note": "One portrait works for a later entrance. Add extra views to create a character Element.",
+        "reference_note": "Choose a first frame and optional last frame or up to 14 separate image references.",
+        "note": "Each input image adds $0.01.",
     },
-    "happywan": {
-        "name": "HappyWan", "model_id": "alibaba/happywan",
-        "category": "general", "role": "Long shots and cast refs", "tier": "mid",
-        "tagline": "Use frame targets or guide the cast and setting with references for up to 45 seconds",
-        "durations": list(range(2, 46)), "max_duration": 45, "aspects": _WIDE_ASPECTS,
-        **_frame_rates({"480p": 0.05, "720p": 0.10, "1080p": 0.20}),
-        "supports_first_frame": True, "supports_last_frame": True,
-        "supports_reference_images": True, "max_reference_images": 50,
-        "supports_audio_input": True, "audio_reference_support": "app",
-        "audio_input_mode": "wan_r2v", "fal_r2v_model_id": "alibaba/happy-wan/reference-to-video",
-        "audio_resolutions": ["480p", "720p", "1080p"], "audio_pricing": {"480p": 0.05, "720p": 0.10, "1080p": 0.20},
-        "audio_note": "The song guides movement through fal. Vocal timing can vary. The model chooses the framing.",
-        "reference_note": "Choose frame targets or up to 50 reference images. In song mode the scene still counts as a reference.",
-    },
+    "kling-o3-standard-fal": _kling_o3("Standard", "720p", 0.084),
+    "kling-o3-pro-fal": _kling_o3("Pro", "1080p", 0.112),
+    "happywan": _happywan(prime=False),
+    "happywan-prime": _happywan(prime=True),
     "kling-v4-fal": {
         "name": "Kling 4", "model_id": "kling/v4/image-to-video", "provider": "fal", "fal_frame_mode": "kling4",
         "category": "general", "role": "Directed action", "tier": "premium",
@@ -124,7 +168,7 @@ VIDEO_MODELS = {
         **_frame_rates({"720p": 0.157, "1080p": 0.235, "4K": 0.549}),
         "frame_max_mb": 30, "frame_min_edge": 300,
         "supports_first_frame": True, "supports_last_frame": True, "supports_reference_images": False,
-        "note": "Include the cast in the opening still. For separate portraits with a starting frame, choose Kling O3 Pro.",
+        "note": "Include the cast in the opening still. For separate portraits with a starting frame, choose Kling O3.",
     },
     "seedance-2.6": {
         "name": "Seedance 2.6", "model_id": "bytedance/seedance-2.6",
@@ -136,16 +180,8 @@ VIDEO_MODELS = {
         "reference_note": "Use separate image references or a first frame with an optional last frame.",
         "note": "Token estimate for 16:9 at 24 fps. Exact dimensions and usage affect cost.",
     },
-    "h3-max-turbo": {
-        "name": "H3 Max Turbo", "category": "performance", "role": "Singing with frame targets", "tier": "cheap",
-        "tagline": "Drive a short performance with the song, a motion prompt and an optional last frame",
-        **_song_only("minimax/h3-max-turbo/image-to-video", "h3_turbo", {"480p": 0.025, "768p": 0.04, "1080p": 0.08}),
-        "supports_first_frame": True, "supports_last_frame": True,
-        "supports_audio_end_frame": True, "frame_anchoring": "exact",
-        "durations": list(range(2, 16)), "max_duration": 15, "aspects": _WIDE_ASPECTS,
-        "audio_note": "The song excerpt drives the performance. Keep the singers visible in the opening frame.",
-        "note": "1080p refines a 768p render. Check facial movement and vocal timing on a short test.",
-    },
+    "h3-max-turbo": _h3_short(turbo=True),
+    "h3-max": _h3_short(turbo=False),
     "ltx-2.5-fast": {
         "name": "LTX 2.5 Fast", "category": "performance", "role": "Vocals up to 20 seconds", "tier": "mid",
         "tagline": "Direct gestures during longer sung phrases at 1080p",
@@ -187,6 +223,7 @@ for _video in VIDEO_MODELS.values():
 FAL_FRAME_AUDIO_ROUTES = {
     "ltx_a2v": "ltx-a2v",
     "h3_turbo": "h3-max-turbo-audio",
+    "h3_max": "h3-max-audio",
     "h3_director": "h3-director-audio",
 }
 

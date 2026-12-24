@@ -40,6 +40,19 @@ const scene = (changes: Partial<Scene> = {}): Scene => ({
 });
 
 describe("route-aware video model settings", () => {
+  it.each(["h3_max", "h3_turbo"] as const)("keeps both frame controls and the song for %s", mode => {
+    const model: VideoModel = {
+      ...frameModel, provider: "fal", audio_input_mode: mode, requires_audio_input: true,
+      supports_audio_end_frame: true, supports_reference_images: false,
+      audio_resolutions: ["480p", "768p", "1080p"], max_duration: 15,
+    };
+    const current = scene({ audio_sync_enabled: true, resolution: "1080p" });
+    expect(videoSettingsForScene(model, current)).toEqual({ audio_sync_enabled: true, resolution: "1080p" });
+    expect(videoCapabilityRoutes(model)).toMatchObject([{
+      mode: "audio", firstFrame: true, lastFrame: true, characterReferences: false, audioReference: true,
+    }]);
+  });
+
   it("selects the longer audio route to preserve a 15-second scene", () => {
     expect(videoDurations(frameModel, false)).not.toContain(15);
     expect(videoDurations(frameModel, true)).toContain(15);

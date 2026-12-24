@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelsConfig, Scene, VideoCapabilities, VideoModel } from "./types";
-import { cropFromPoints, frameTime, visualInputUnavailableReason } from "./visualInputs";
+import { cropFromPoints, frameTime, initialFrameSource, visualInputUnavailableReason } from "./visualInputs";
 
 const route: VideoCapabilities = {
   provider: "openrouter", mode: "frame", firstFrame: true, lastFrame: true,
@@ -22,6 +22,19 @@ const config = (changes: Partial<VideoModel> = {}): ModelsConfig => ({
   video: { test: { ...model, ...changes } },
   image: { image: { name: "Image model", model_id: "image", price_per_image: 0, supports_reference_images: true } },
   llm: {},
+});
+
+describe("opening the frame picker", () => {
+  const first = { ...scene, id: 8, order: 1, reference_image_url: "one.png" };
+  const last = { ...scene, id: 51, order: 23, reference_image_url: "start.png", target_end_frame_url: "end.png" };
+  it("uses the clicked shot's pinned ending even if it came from an upload", () => {
+    expect(initialFrameSource(last, [first, last], "last_frame")).toEqual({kind:"scene_end",id:51});
+    expect(initialFrameSource(last, [first, last], "first_frame")).toEqual({kind:"scene_image",id:51});
+  });
+  it("suggests the next opening only when there is no ending", () => {
+    const previous = { ...first, id: 37, order: 22 };
+    expect(initialFrameSource(previous, [first,previous,last], "last_frame")).toEqual({kind:"scene_image",id:51});
+  });
 });
 
 describe("visual input role and scope validation", () => {

@@ -9,7 +9,7 @@ import type {
   VisualInputPurpose, VisualInputRequest, VisualReferenceRole, VisualReferenceUsage, ReferenceImage,
 } from "@/lib/types";
 import { videoCapabilities, videoProviderLabel } from "@/lib/videoModels";
-import { cropFromPoints, frameTime, visualInputUnavailableReason } from "@/lib/visualInputs";
+import { cropFromPoints, frameTime, initialFrameSource, visualInputUnavailableReason } from "@/lib/visualInputs";
 import GenerateReferenceImage from "./GenerateReferenceImage";
 
 type SourceKind = VisualInputRequest["source_kind"];
@@ -27,6 +27,7 @@ type Props = {
 const fieldClass = "h-9 w-full min-w-0 rounded-lg border border-white/15 bg-surface-2 px-2.5 text-xs text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50";
 const sourceChoices = [
   { value: "scene_image", label: "Scene image", icon: ImagePlus },
+  { value: "scene_end", label: "Saved ending", icon: ImagePlus },
   { value: "video_frame", label: "Video frame", icon: Film },
   { value: "portrait", label: "Portrait", icon: Users },
   { value: "upload", label: "Upload", icon: Upload },
@@ -45,9 +46,9 @@ export default function VisualInputPicker({
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const allScenes = [...(project.scenes || [])].sort((a, b) => a.order - b.order);
-  const initialSource = allScenes.find(item => item.id !== scene.id && item.reference_image_url) || allScenes.find(item => item.reference_image_url);
-  const [sourceKind, setSourceKind] = useState<SourceKind>(initialSource ? "scene_image" : "upload");
-  const [sourceSceneId, setSourceSceneId] = useState<number | null>(initialSource?.id || null);
+  const initialSource = initialFrameSource(scene, allScenes, defaultPurpose);
+  const [sourceKind, setSourceKind] = useState<SourceKind>(initialSource.kind);
+  const [sourceSceneId, setSourceSceneId] = useState<number | null>(initialSource.id);
   const [sourceCharacterId, setSourceCharacterId] = useState<number | null>(project.characters?.find(item => item.reference_image_url)?.id || null);
   const [assets, setAssets] = useState<SceneAsset[]>([]);
   const [portraits, setPortraits] = useState<CharacterPortrait[]>([]);
@@ -70,12 +71,15 @@ export default function VisualInputPicker({
   const [cropMode, setCropMode] = useState(false);
   const [crop, setCrop] = useState<VisualInputCrop>();
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
-  const availableScenes = allScenes.filter(item => sourceKind === "video_frame" ? item.video_url : item.reference_image_url);
+  const scenesFor = (kind: SourceKind) => allScenes.filter(item =>
+    kind === "scene_end" ? item.target_end_frame_url : kind === "video_frame" ? item.video_url : item.reference_image_url);
+  const availableScenes = scenesFor(sourceKind);
   const selectedScene = allScenes.find(item => item.id === sourceSceneId);
   const selectedCharacter = project.characters?.find(item => item.id === sourceCharacterId);
   const selectedAsset = assets.find(item => item.id === assetId);
   const selectedPortrait = portraits.find(item => item.id === portraitId);
-  const previewUrl = sourceKind === "generated_image" ? generated?.url : sourceKind === "upload" ? uploadUrl : sourceKind === "portrait" ? selectedPortrait?.url : selectedAsset?.url;
+  const previewUrl = sourceKind === "scene_end" ? selectedScene?.target_end_frame_url
+    : sourceKind === "generated_image" ? generated?.url : sourceKind === "upload" ? uploadUrl : sourceKind === "portrait" ? selectedPortrait?.url : selectedAsset?.url;
   const purpose: VisualInputPurpose = useAs === "first_frame" || useAs === "last_frame" ? useAs : "reference";
   const role: VisualReferenceRole = useAs === "character" ? "character" : "location";
   const model = models.video[scene.video_model];
@@ -89,9 +93,11 @@ export default function VisualInputPicker({
   const videoScopeReason = visualInputUnavailableReason(scene, models, "reference", role, "video");
   const missingGroup = kling && view === "additional" && !namedGroups.includes(label);
   const duplicateFront = kling && view === "front" && namedGroups.some(name => name.toLocaleLowerCase() === label.trim().toLocaleLowerCase());
-  const canUse = !!previewUrl && mediaReady && !loading && !saving && !unsupportedReason
+  const unchangedEnding = sourceKind === "scene_end" && sourceSceneId === scene.id && purpose === "last_frame" && !crop;
+  const canUse = !!previewUrl && !unchangedEnding && mediaReady && !loading && !saving && !unsupportedReason
     && !(role === "character" && purpose === "reference" && !label.trim()) && !missingGroup && !duplicateFront && !playing && !dragStart;
-  const sourceDescription = sourceKind === "upload" ? upload?.name || "Uploaded image"
+  const sourceDescription = sourceKind === "scene_end" ? `Scene ${selectedScene?.order} · saved last frame`
+    : sourceKind === "upload" ? upload?.name || "Uploaded image"
     : sourceKind === "generated_image" ? generated?.label || "AI image"
     : sourceKind === "portrait" ? selectedCharacter?.name || "Portrait"
     : `Scene ${selectedScene?.order || ""}${sourceKind === "video_frame" ? ` · ${frameTime(timestamp)}` : ""}`;
@@ -169,9 +175,9 @@ export default function VisualInputPicker({
   const chooseSource = (next: SourceKind) => {
     if (saving) return;
     videoRef.current?.pause(); setError(null); setSourceKind(next); setLoading(false);
-    if (next === "scene_image" || next === "video_frame") {
-      const candidates = allScenes.filter(item => next === "video_frame" ? item.video_url : item.reference_image_url);
-      if (!candidates.some(item => item.id === sourceSceneId)) setSourceSceneId(candidates.find(item => item.id !== scene.id)?.id || candidates[0]?.id || null);
+    if (next === "scene_image" || next === "scene_end" || next === "video_frame") {
+      const candidates = scenesFor(next);
+      if (!candidates.some(item => item.id === sourceSceneId)) setSourceSceneId(candidates.find(item => item.id === scene.id)?.id || candidates[0]?.id || null);
     }
     if (next === "portrait" && purpose === "reference") {
       setUseAs("character"); setLabel(selectedCharacter?.name || "");
@@ -195,6 +201,7 @@ export default function VisualInputPicker({
     const data: VisualInputRequest = {
       source_kind: sourceKind, purpose, role, usage: purpose === "reference" ? usage : "video",
       label: label.trim() || sourceDescription, view: role === "character" ? view : "front", ...(crop ? { crop } : {}),
+      ...(sourceKind === "scene_end" ? { source_scene_id: selectedScene?.id } : {}),
       ...((sourceKind === "scene_image" || sourceKind === "video_frame") && selectedAsset ? { source_scene_id: selectedAsset.scene_id, source_asset_id: selectedAsset.id } : {}),
       ...(sourceKind === "video_frame" ? { timestamp_seconds: timestamp } : {}),
       ...(sourceKind === "portrait" && selectedPortrait ? { source_character_id: selectedPortrait.character_id, portrait_asset_id: selectedPortrait.id } : {}),
@@ -225,7 +232,7 @@ export default function VisualInputPicker({
         <div className="grid min-h-0 overflow-y-auto md:grid-cols-[minmax(0,1.6fr)_minmax(16rem,1fr)]">
           <section aria-label="Choose image source" className="min-w-0 space-y-3 p-4 md:border-r md:border-white/10">
             <div className="flex flex-wrap gap-1 rounded-lg bg-surface-2 p-1" aria-label="Image sources">
-              {sourceChoices.map(({ value, label: title, icon: Icon }) => <button type="button" key={value} aria-pressed={sourceKind === value} disabled={saving} onClick={() => chooseSource(value)}
+              {sourceChoices.filter(item => item.value !== "scene_end" || scenesFor("scene_end").length).map(({ value, label: title, icon: Icon }) => <button type="button" key={value} aria-pressed={sourceKind === value} disabled={saving} onClick={() => chooseSource(value)}
                 className={`flex grow items-center justify-center gap-1.5 rounded-md px-2 py-2 text-[11px] transition-colors ${sourceKind === value ? "bg-accent/20 text-accent ring-1 ring-accent/40" : "text-zinc-400 hover:bg-white/5 hover:text-white"} disabled:opacity-40`}>
                 <Icon className="hidden h-3.5 w-3.5 shrink-0 sm:block" />{title}</button>)}
             </div>
@@ -238,6 +245,14 @@ export default function VisualInputPicker({
                 if (group) setLabel(group);
               }
             }} />}
+            {sourceKind === "scene_end" && <label className="block space-y-1 text-[11px] text-zinc-400">
+              <span>Saved last frame</span>
+              <select aria-label="Saved ending scene" className={fieldClass} value={sourceSceneId ?? ""} disabled={saving}
+                onChange={event => { setSourceSceneId(Number(event.target.value)); setError(null); }}>
+                {availableScenes.map(item => <option key={item.id} value={item.id}>Scene {item.order}{item.id === scene.id ? " · this scene" : ""} · last frame</option>)}
+              </select>
+              {unchangedEnding && <span className="block text-emerald-300">Current ending. Choose another source above or crop this frame.</span>}
+            </label>}
             {(sourceKind === "scene_image" || sourceKind === "video_frame") && <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2">
               <label className="space-y-1 text-[11px] text-zinc-400"><span>Source scene</span><select aria-label="Reference source scene" className={fieldClass} value={sourceSceneId || ""} disabled={saving || !availableScenes.length} onChange={event => setSourceSceneId(Number(event.target.value))}>
                 {!availableScenes.length && <option value="">No saved {sourceKind === "video_frame" ? "videos" : "images"} yet</option>}

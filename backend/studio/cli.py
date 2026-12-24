@@ -62,6 +62,15 @@ def parser():
     commands = cli.add_subparsers(dest="command", required=True, metavar="COMMAND")
     mcp = commands.add_parser("mcp", help="Serve these actions over MCP stdio", allow_abbrev=False)
     mcp.add_argument("--read-only", action="store_true", help="Expose only inspection tools")
+    # Filesystem access is local to this checkout and deliberately CLI-only.
+    pack = commands.add_parser("pack", help="Save a portable project with its song and images, excluding videos")
+    pack.add_argument("project", type=int)
+    restore = commands.add_parser("restore", help="Restore a portable folder as a new local project")
+    commands.add_parser("bootstrap", help="On a fresh installation, restore the bundled project if present")
+    link = commands.add_parser("link-repo", help="Record a packed project's last pushed GitHub revision")
+    link.add_argument("project", type=int)
+    for cmd in (pack, restore, link):
+        cmd.add_argument("--folder", required=True, help="Portable project directory")
     for name, action in ACTIONS.items():
         doc = inspect.getdoc(action.fn)
         description = ("[paid] " if action.paid else "") + doc
@@ -101,16 +110,21 @@ def main(args=None):
     command = params.pop("command").replace("-", "_")
     compact = params.pop("json")
     try:
-        api = Studio(params.pop("port"))
-        try:
-            if command == "mcp":
-                mcp_server(api, **params).run(transport="stdio")
-                return 0
-            value = ACTIONS[command].fn(api, **params)
-            print(json.dumps(value, ensure_ascii=False, indent=None if compact else 2))
-            return 0
-        finally:
-            api.close()
+        port = params.pop("port")
+        if command in ("pack", "restore", "link_repo", "bootstrap"):
+            from .portable import run_local
+            value = run_local(command, **params)
+        else:
+            api = Studio(port)
+            try:
+                if command == "mcp":
+                    mcp_server(api, **params).run(transport="stdio")
+                    return 0
+                value = ACTIONS[command].fn(api, **params)
+            finally:
+                api.close()
+        print(json.dumps(value, ensure_ascii=False, indent=None if compact else 2))
+        return 0
     except StudioError as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False) if compact else f"Studio: {exc}", file=sys.stderr)
         return 1

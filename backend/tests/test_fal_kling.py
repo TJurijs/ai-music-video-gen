@@ -20,8 +20,8 @@ KEY = "kling-o3-pro-fal"
 
 
 @pytest.mark.asyncio
-async def test_catalog_combination_prices_and_payload(test_engine, monkeypatch):
-    key = KEY
+@pytest.mark.parametrize("key,price", [(KEY, 6.72), ("kling-o3-standard-fal", 5.04)])
+async def test_catalog_combination_prices_and_payload(test_engine, monkeypatch, key, price):
     from app import database
     from app.main import list_models
     monkeypatch.setattr(database, "engine", test_engine)
@@ -32,7 +32,7 @@ async def test_catalog_combination_prices_and_payload(test_engine, monkeypatch):
     views = [{"frontal_image_url": "front", "reference_image_urls": ["side"]}]
     payload = build_payload(config, "@Element1 enters", 8, "start", "end", views)
     assert payload == {"prompt": "@Element1 enters", "duration": "8", "start_image_url": "start", "end_image_url": "end", "elements": views, "generate_audio": False, "enable_safety_checker": True, "shot_type": "customize"}
-    assert video_cost(key, 60, config["resolutions"][0])[0] == 6.72
+    assert video_cost(key, 60, config["resolutions"][0])[0] == price
     published = (await list_models())["video"][key]
     assert config["provider"] == published["provider"] == "fal"
     assert published["routes"] == [route]

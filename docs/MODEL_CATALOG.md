@@ -1,6 +1,6 @@
 # Studio model guide
 
-The studio offers **9 video models, 3 OpenRouter still-image models and 3 OpenRouter assistants**.
+The studio offers **13 video models, 3 OpenRouter still-image models and 3 OpenRouter assistants**.
 Connecting ChatGPT adds its image tool and compatible models from the local Codex account.
 The [December provider review](VIDEO_MODELS_2026_12.md) describes the earlier catalog.
 A provider can offer additional modes outside the studio.
@@ -19,11 +19,15 @@ the video model. A portrait used to create the opening still works with any mode
 | Model | Intended use | Seconds | Opening and ending | Refs | Song input | Example price |
 |---|---|---|---|---|---|---|
 | [Grok Imagine 1.5 Lite](https://openrouter.ai/x-ai/grok-imagine-video-1.5-lite) | Cheap motion tests | 1–15 | First only | No | Off | $0.25 at 720p including one input image |
+| [Grok Imagine 1.5](https://openrouter.ai/x-ai/grok-imagine-video-1.5) | Short transitions | 1–15 | First + last **or** refs | Up to 14 | Off | $1.13 at 720p including one input image |
 | [HappyWan](https://openrouter.ai/alibaba/happywan) | Everyday scenes and longer takes | 2–45 | First + last **or** refs | Up to 50 | [Guidance with refs](https://fal.ai/models/alibaba/happy-wan/reference-to-video/api) | $0.80 at 720p |
+| [HappyWan Prime](https://openrouter.ai/alibaba/happywan-prime) | Longer takes up to 4K | 2–45 | First + last **or** refs | Up to 50 | [Guidance with refs](https://fal.ai/models/alibaba/happy-wan/prime/reference-to-video/api) | $1.12 at 720p |
+| [Kling O3 Standard](https://fal.ai/models/fal-ai/kling-video/o3/standard/reference-to-video/api) | Entrances and continuity | 3–15 | First + last **with** refs | Up to 4, including up to 3 Elements | Off | $0.67 at 720p |
 | [Kling O3 Pro](https://fal.ai/models/fal-ai/kling-video/o3/pro/reference-to-video/api) | Entrances and continuity | 3–15 | First + last **with** refs | Up to 4, including up to 3 Elements | Off | $0.90 at 1080p |
 | [Kling 4](https://fal.ai/models/kling/v4/image-to-video/api) | Camera moves and acting | 3–30 | First + last | No | Off | $1.26 at 720p |
 | [Seedance 2.6](https://openrouter.ai/bytedance/seedance-2.6) | Premium compositions through 4K | 4–30 | First + last **or** refs | Separate mode | Off | ~$2.02 at 720p, 16:9 |
 | [H3 Max Turbo](https://fal.ai/models/minimax/h3-max-turbo/image-to-video/api) | Singing with an ending target | 2–15 | First + last | No | Target | $0.32 at 768p or $0.64 at refined 1080p |
+| [H3 Max](https://fal.ai/models/minimax/h3-max/image-to-video/api) | Full model for short performances | 2–15 | First + last | No | Target | $0.64 at 768p or $1.28 at refined 1080p |
 | [LTX 2.5 Fast](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/fast/api) | Sung phrases and gestures | 2–20 | First only | No | Target | $1.04 at 1080p |
 | [LTX 2.5 Pro](https://fal.ai/models/lightricks/ltx-2.5/audio-to-video/pro/api) | Short vocal exchanges | 2–10 | First only with song | No | Target | $1.36 at 1080p |
 | [H3 Max Director](https://fal.ai/models/minimax/h3-max/director/api) | Extended performances | 5–900 | First + last | No | Target | $4.80 minimum at 768p, even for 8 seconds |
@@ -31,7 +35,7 @@ the video model. A portrait used to create the opening still works with any mode
 - **Song input off** keeps the original song in the edit. The model animates
   the shot without hearing it. [LTX Pro frame mode](https://fal.ai/models/lightricks/ltx-2.5/image-to-video/pro/api)
   accepts a closing still at 6, 8 or 10 seconds when song input is off.
-- **Song guidance** lets HappyWan use the song with portraits or locations.
+- **Song guidance** lets both HappyWan tiers use the song with portraits or locations.
   The scene still counts toward the 50-image limit. Framing and vocal timing can vary.
 - **Target audio** sends the song excerpt for the performance. Test a short
   handoff before a duet. No connected mode accepts a separate voice identity.
@@ -40,8 +44,17 @@ the video model. A portrait used to create the opening still works with any mode
   single mode. For singing, compose the people in the still and use Turbo.
   For an instrumental entrance, use O3 with a separate portrait.
 - The [OpenRouter video catalog](https://openrouter.ai/api/v1/videos/models)
-  supplies rates for the three OpenRouter choices. Seedance pricing depends
+  supplies rates for the five OpenRouter choices. Seedance pricing depends
   on dimensions and frame rate. Studio estimates assume 16:9 at 24 fps.
+
+### Comparing takes on one scene
+
+Keep the prompt, timing and images fixed. Change the video model on that scene
+and check the new estimate before generating. For singing, H3 Max and Turbo
+take the same frames, song and resolutions. Director has a separate minimum.
+Both O3 tiers accept the same inputs, with 720p on Standard and 1080p on Pro.
+Use one opening still when comparing Grok 1.5 with Lite. For HappyWan and
+Prime, use the same mode and a resolution up to 1080p.
 
 ## Stills and portraits
 

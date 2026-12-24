@@ -32,6 +32,8 @@ def wan_scene(db, tmp_path, *, chained=False, duration=15):
 @pytest.mark.parametrize("key,endpoint,resolution,price", [
     ("happywan", "/alibaba/happy-wan/reference-to-video", "720p", 4.5),
     ("happywan", "/alibaba/happy-wan/reference-to-video", "1080p", 9.0),
+    ("happywan-prime", "/alibaba/happy-wan/prime/reference-to-video", "1080p", 12.6),
+    ("happywan-prime", "/alibaba/happy-wan/prime/reference-to-video", "4K", 22.95),
 ])
 @pytest.mark.asyncio
 async def test_happywan_sends_45_seconds_and_cast_with_verified_fields(

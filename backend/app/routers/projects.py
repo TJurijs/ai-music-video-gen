@@ -9,7 +9,8 @@ from typing import Optional
 from pydantic import BaseModel
 
 from app.database import get_session, engine
-from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob, YouTubeUpload
+from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob, YouTubeUpload, ProjectRepository
+from studio.portable import repository_status
 from app.config import AssistantModel, IMAGE_MODELS, settings
 from app.services import openrouter, pricing
 from app.services.cast import casting_plan, mentions_character, scene_text
@@ -92,16 +93,20 @@ def list_projects(db: Session = Depends(get_session)):
                 covers[project_id] = to_storage_url(path, cache_bust=mutable)
                 break
 
-    for version_id, root_id, name, total, done in db.exec(
+    for version_id, root_id, name, total, done, linked in db.exec(
         select(Project.id, Project.plan_version_root_id, Project.plan_version_name,
-               func.count(Scene.id), func.sum(case((Scene.status == "done", 1), else_=0)))
+               func.count(Scene.id), func.sum(case((Scene.status == "done", 1), else_=0)),
+               ProjectRepository.project_id)
         .outerjoin(Scene, Scene.project_id == Project.id)
+        .outerjoin(ProjectRepository, ProjectRepository.project_id == Project.id)
         .group_by(Project.id).order_by(Project.id)
     ):
         card = projects.get(root_id or version_id)
         if card is None:
             continue
         summary = {"scene_count": total, "scenes_done": done, "cover_url": covers.get(version_id)}
+        if linked is not None:
+            summary["has_repository"] = True
         if root_id is None:
             card.update(summary)
         card["plan_versions"].append({"id": version_id, "name": name or "V1 · Original", **summary})
@@ -244,11 +249,19 @@ async def expand_style(req: ExpandStyleRequest):
     return {"expanded": (result.get("expanded") or req.style).strip()}
 
 
+@router.get("/{project_id}/repository")
+def project_repository(project_id: int, db: Session = Depends(get_session)):
+    return repository_status(db, project_id)
+
+
 @router.get("/{project_id}")
 def get_project(project_id: int, db: Session = Depends(get_session)):
-    project = db.get(Project, project_id)
-    if not project:
+    record = db.exec(select(Project, ProjectRepository.project_id)
+                     .outerjoin(ProjectRepository, ProjectRepository.project_id == Project.id)
+                     .where(Project.id == project_id)).first()
+    if not record:
         raise HTTPException(404, "Project not found")
+    project, linked = record
 
     songs = db.exec(select(Song).where(Song.project_id == project_id)).all()
     scenes = db.exec(
@@ -269,6 +282,7 @@ def get_project(project_id: int, db: Session = Depends(get_session)):
     from app.routers.scenes import _scenes_with_urls
     return {
         **project.model_dump(),
+        "has_repository": linked is not None,
         "songs": [_song_with_url(s) for s in songs],
         "scenes": _scenes_with_urls(scenes, db),
         "characters": [
