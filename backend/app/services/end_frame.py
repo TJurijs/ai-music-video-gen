@@ -4,6 +4,7 @@ import subprocess
 
 from app.config import video_uses_audio_input
 from app.services.media_files import storage_path_is_safe, validate_media
+from app.services.scene_timing import last_visible_frame_filter
 from app.services.video_capabilities import supports_end_frame_target
 
 
@@ -34,15 +35,17 @@ def target_end_frame(scene, config: dict) -> str | None:
     return path
 
 
-def extract_anchor(video_path: str, destination: str, *, last: bool = False) -> None:
+def extract_anchor(video_path: str, destination: str, *, last: bool = False, frame_count: int | None = None) -> None:
     """Save decoded source pixels as PNG, avoiding the normal JPEG chain cache."""
     if not storage_path_is_safe(video_path) or not os.path.isfile(video_path):
         raise RuntimeError("The source video is missing or outside app storage.")
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
-    if last:
+    if last and frame_count is None:
         command += ["-sseof", "-1"]
-    command += ["-i", video_path, "-an"]
-    if not last:
+    command += ["-i", video_path, "-map", "0:v:0", "-an"]
+    if last and frame_count is not None:
+        command += ["-vf", last_visible_frame_filter(frame_count)]
+    if not last or frame_count is not None:
         command += ["-frames:v", "1"]
     command += ["-fps_mode", "passthrough", "-update", "1", "-y", destination]
     result = subprocess.run(command, capture_output=True, timeout=60)

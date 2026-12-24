@@ -16,6 +16,7 @@ from app.services import openrouter, pricing
 from app.services.cast import casting_plan, mentions_character, scene_text
 from app.services.image_models import image_connection_error, image_extension, validate_image_model
 from app.services.urls import to_storage_url
+from app.services.youtube_shorts import active_short
 from app.services.media_files import (
     IMAGE_EXTENSIONS,
     MAX_IMAGE_UPLOAD_BYTES,
@@ -371,6 +372,8 @@ def delete_project(project_id: int, db: Session = Depends(get_session)):
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
+    if active_short(db, project_id):
+        raise HTTPException(409, "Wait for the Short to finish before deleting the project.")
     if db.exec(select(YouTubeUpload).join(GenerationJob).where(
         GenerationJob.project_id == project_id, YouTubeUpload.status == "running",
     )).first():

@@ -141,6 +141,7 @@ def _refresh_scene_last_frame(scene: Scene, video_path: str | None) -> bool:
         return False
 
     from app.services.generation_service import _extract_last_frame
+    from app.services.scene_timing import chain_frame_count
 
     destination = os.path.join(
         settings.storage_dir,
@@ -148,7 +149,7 @@ def _refresh_scene_last_frame(scene: Scene, video_path: str | None) -> bool:
         "extracted",
         f"scene_{scene.order}_last.jpg",
     )
-    if _extract_last_frame(video_path, destination):
+    if _extract_last_frame(video_path, destination, chain_frame_count(scene)):
         scene.extracted_last_frame_path = destination
         return True
     remove_storage_file(destination)

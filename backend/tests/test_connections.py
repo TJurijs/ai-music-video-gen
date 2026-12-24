@@ -253,6 +253,7 @@ def test_upload_private_once_and_keep_link_on_thumbnail_failure(prepared, monkey
     assert result.status_code == 202
     status = prepared.get(path).json()
     assert status["video_id"] == "video-id" and status["status"] == "completed"
+    assert status["title"] == META["title"]
     assert status["progress"] == 100 and "thumbnail" in status["message"]
     assert prepared.post(path, data=info).status_code == 409
     assert len(requests) == 3

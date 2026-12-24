@@ -712,8 +712,8 @@ export default function SceneGenRow({
       {pickerIntent && project && models && <VisualInputPicker scene={scene} project={project} models={models}
         defaultPurpose={pickerIntent.purpose} defaultUsage={pickerIntent.usage}
         onClose={() => setPickerIntent(null)} onSaved={referenceSaved} />}
-      {showPreview && hasVideo && (
-        <ScenePreview scene={scene} song={song} onClose={() => setShowPreview(false)} />
+      {active && showPreview && hasVideo && (
+        <ScenePreview scene={scene} scenes={allScenes} song={song} onClose={() => setShowPreview(false)} />
       )}
       {showImage && (() => {
         // Open whichever image is currently shown in the slot. For chained

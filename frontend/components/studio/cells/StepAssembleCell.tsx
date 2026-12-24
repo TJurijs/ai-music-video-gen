@@ -1,21 +1,41 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { Download, Film, Loader2, Sparkles, AlertCircle, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
+import { assemblyElapsed, assemblyTime } from "@/lib/assemblyTime";
 import { hasVideoUpdates } from "@/lib/generationView";
+import { allVersionsCost } from "@/lib/planVersions";
 import { assemblyRanges, contiguousDoneSequence } from "@/lib/sceneSequence";
 import type { Project, Scene, Song, ProjectCosts } from "@/lib/types";
 import YouTubePanel from "./YouTubePanel";
 
 export default function StepAssembleCell({
-  project, scenes, song, costs,
+  project, scenes, song, costs, versions, active,
 }: {
   project: Project;
   scenes: Scene[];
   song?: Song;
   costs?: ProjectCosts;
+  versions?: { id: number; name: string }[];
+  active: boolean;
 }) {
+  const multiple = !!versions && versions.length > 1;
+  // Share the Studio cost cache. The page already refreshes the current version.
+  const otherVersions = versions?.filter(v => v.id !== project.id) ?? [];
+  const otherCosts = useQueries({
+    queries: otherVersions.map(({ id }) => ({
+      queryKey: ["costs", id],
+      queryFn: () => api.generation.getCosts(id),
+      enabled: active,
+      refetchInterval: 30000,
+    })),
+  });
+  const byVersion = new Map(otherVersions.map((v, i) => [v.id, otherCosts[i].data]));
+  byVersion.set(project.id, costs);
+  const combined = allVersionsCost(Array.from(byVersion.values()));
+  const unavailable = otherCosts.filter(query => query.isError);
+
   // Status query — polls every 3s while running, stops when terminal
   const status = useQuery({
     queryKey: ["assembly", project.id],
@@ -26,13 +46,15 @@ export default function StepAssembleCell({
     },
   });
 
+  const [matchChains, setMatchChains] = useState(true);
   const assemble = useMutation({
-    mutationFn: () => api.generation.assemble(project.id),
+    mutationFn: () => api.generation.assemble(project.id, matchChains),
     onSuccess: () => status.refetch(),
   });
 
   const { doneScenes, hasCompletedAfterGap } = contiguousDoneSequence(scenes);
   const done = doneScenes.length;
+  const hasChains = doneScenes.some((scene, i) => i > 0 && scene.chain_from_prev);
   const updated = doneScenes.filter(hasVideoUpdates);
   const total = scenes.length;
   // Only count done scenes — those are the ones that actually end up in the
@@ -83,7 +105,7 @@ export default function StepAssembleCell({
         </div>
       )}
 
-      <div className="bg-surface-2 rounded-xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+      <div className={`bg-surface-2 rounded-xl p-4 grid grid-cols-2 gap-3 text-center ${multiple ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
         <div>
           <div className="text-lg font-semibold text-accent">{isPartial ? `${done}/${total}` : total}</div>
           <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Scenes</div>
@@ -97,15 +119,43 @@ export default function StepAssembleCell({
           <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Aspect</div>
         </div>
         <div>
-          <div className="text-2xl font-bold text-green-400">{fmtCost(costs?.total_usd ?? 0)}</div>
-          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">Project spend</div>
+          <div className="text-2xl font-bold text-green-400">{costs ? fmtCost(costs.total_usd) : "—"}</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">{multiple ? "This version" : "Project spend"}</div>
         </div>
+        {multiple && <div className="col-span-2 border-t border-white/10 pt-2 sm:col-span-1 sm:border-l sm:border-t-0 sm:pt-0">
+          <div className="text-2xl font-bold text-green-400">{combined === null ? "—" : fmtCost(combined)}</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-wide mt-0.5">All versions</div>
+        </div>}
       </div>
+
+      {multiple && <section aria-label="Cost by version" className="studio-panel px-4 py-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 className="text-sm font-medium text-zinc-200">Cost by version</h3>
+          <p className="text-xs text-zinc-400">Estimated USD costs include earlier takes and paid retries recorded in Studio.</p>
+        </div>
+        <dl className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {versions.map(version => {
+            const current = version.id === project.id;
+            const cost = byVersion.get(version.id);
+            return <div key={version.id} className={`flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${current ? "border-accent/30 bg-accent/5 text-accent" : "border-white/5 bg-white/[0.03] text-zinc-300"}`}>
+              <dt className="min-w-0 break-words">{version.name}{current && <span className="sr-only"> (current)</span>}</dt>
+              <dd className="shrink-0 text-right">
+                {cost?.job_count === 0
+                  ? <span className="text-zinc-400">No recorded costs</span>
+                  : <span className="font-mono font-medium tabular-nums">{cost ? fmtCost(cost.total_usd) : "—"}</span>}
+              </dd>
+            </div>;
+          })}
+        </dl>
+        {unavailable.length > 0 && <p role="alert" className="mt-2 text-xs text-amber-300">
+          Some costs couldn’t be refreshed. <button className="underline" onClick={() => unavailable.forEach(query => query.refetch())}>Retry</button>
+        </p>}
+      </section>}
 
       {/* Detailed cost breakdown */}
       {costs && (costs.total_usd > 0 || "codex" in costs.by_provider) && (
         <details className="studio-panel px-4 py-3">
-          <summary className="cursor-pointer text-sm font-medium text-zinc-300">Project cost breakdown · {costs.job_count} jobs</summary>
+          <summary className="cursor-pointer text-sm font-medium text-zinc-300">{multiple ? "Current version cost breakdown" : "Project cost breakdown"} · {costs.job_count} jobs</summary>
           <div className="mt-4 space-y-3">
             <CostGroup title="By stage" entries={[
               ["Legacy music", costs.by_type.music],
@@ -127,6 +177,19 @@ export default function StepAssembleCell({
         </details>
       )}
 
+      {hasChains && (
+        <label className="studio-panel flex items-start gap-3 px-4 py-3">
+          <input type="checkbox" className="mt-1 accent-accent" checked={matchChains}
+            onChange={event => setMatchChains(event.target.checked)} disabled={isRunning} />
+          <span>
+            <span className="block text-sm font-medium text-zinc-200">Match chained clips</span>
+            <span className="block text-xs text-zinc-400 mt-1">
+              Smooth small brightness and framing jumps on the next export. Original takes and song timing stay unchanged.
+            </span>
+          </span>
+        </label>
+      )}
+
       {/* Inline player + download (the main result panel) */}
       {status.isError ? <div role="alert" className="text-sm text-amber-300">Could not check the last export. <button className="underline" onClick={()=>status.refetch()}>Check again</button></div>
         : status.isPending ? <p role="status" className="text-sm text-zinc-400">Checking exports…</p>
@@ -144,7 +207,7 @@ export default function StepAssembleCell({
             project={project} song={song} scenes={doneScenes} player={player} /> : null}
         </AssembledVideoPanel>
       ) : isRunning ? (
-        <AssemblyRunningPanel startedAt={s?.started_at} />
+        <AssemblyRunningPanel key={s?.job_id} startedAt={s?.status === "running" ? s.started_at : null} />
       ) : (
         <button
           onClick={() => assemble.mutate()}
@@ -185,7 +248,12 @@ export default function StepAssembleCell({
 }
 
 function AssemblyRunningPanel({ startedAt }: { startedAt?: string | null }) {
-  const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000)) : 0;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = assemblyElapsed(startedAt, now);
   return (
     <div className="bg-accent/10 border border-accent/30 rounded-xl p-4 space-y-2">
       <div className="flex items-center gap-2">
@@ -282,6 +350,7 @@ function AssembledVideoPanel({
   // Cache-bust the video URL on each completion so the player loads the
   // newly-assembled file rather than a previously-cached version.
   const cacheBuster = completedAt ? `?t=${encodeURIComponent(completedAt)}` : "";
+  const completionTime = assemblyTime(completedAt);
 
   return (
     <div className="bg-surface-2 border border-white/10 rounded-xl overflow-hidden">
@@ -289,9 +358,9 @@ function AssembledVideoPanel({
         <div className="flex items-center gap-2">
           <Film className="w-3.5 h-3.5 text-green-400" />
           <span className="text-xs font-medium text-green-300">Final video assembled</span>
-          {completedAt && (
+          {completionTime !== null && (
             <span className="text-[10px] text-zinc-500 font-mono">
-              {new Date(completedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+              {new Date(completionTime).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
             </span>
           )}
         </div>

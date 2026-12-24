@@ -1,4 +1,5 @@
 from sqlmodel import SQLModel, Field, Relationship
+from sqlalchemy import Index, text
 from typing import Optional, List
 from datetime import datetime
 
@@ -166,12 +167,10 @@ class Scene(SQLModel, table=True):
     # When `chain_from_prev` is True, this scene's video generation uses the
     # PREVIOUS scene's extracted last frame as its first_frame_path instead
     # of its own planned reference still. The previous scene must already
-    # have a rendered video (so we can extract its actual last frame).
-    # Result: pixel-identical handoff at the seam — the video opens on the
-    # exact pixels the previous scene closed on.
+    # have a rendered video. A provider can still change brightness or framing.
     chain_from_prev: bool = Field(default=False)
     # Populated automatically after every successful video gen — the path
-    # to the JPG we extracted from the rendered video's final frame. Used
+    # to the JPG extracted from the last frame on the song timeline. Used
     # by the NEXT scene's video gen when its chain_from_prev is True.
     extracted_last_frame_path: Optional[str] = None
     # status: "pending" | "generating_image" | "image_ready" | "generating_video" | "done" | "error" | "cancelled"
@@ -277,11 +276,38 @@ class YouTubeUpload(SQLModel, table=True):
     """One upload per export. OAuth credentials never enter the project database."""
     assembly_id: int = Field(primary_key=True, foreign_key="generationjob.id", ondelete="CASCADE")
     channel_id: str
+    title: Optional[str] = None  # Older upload receipts only recorded the ID.
     status: str
     progress: int = 0
     privacy: str
     video_id: Optional[str] = None
     message: Optional[str] = None
+
+
+class YouTubeShort(SQLModel, table=True):
+    """Local preview or upload of a specific excerpt. The parent stays published."""
+    __table_args__ = (
+        Index("uq_short_busy", "assembly_id", unique=True,
+              sqlite_where=text("status IN ('rendering', 'running')")),
+        Index("uq_short_published_cut", "assembly_id", "start_ms", "end_ms", unique=True,
+              sqlite_where=text("status = 'running' OR video_id IS NOT NULL")),
+    )
+    id: str = Field(primary_key=True)
+    assembly_id: int = Field(foreign_key="generationjob.id", ondelete="CASCADE", index=True)
+    source_video_id: str
+    channel_id: str
+    start_ms: int
+    end_ms: int
+    focus: int
+    aspect_ratio: Optional[str] = "9:16"  # NULL on previews from before framing options.
+    status: str = "rendering"
+    title: str = ""
+    progress: int = 0
+    privacy: str = "public"
+    video_id: Optional[str] = None
+    message: Optional[str] = None
+    checksum: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class GenerationJob(SQLModel, table=True):

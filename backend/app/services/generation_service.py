@@ -24,7 +24,7 @@ from app.services.image_models import check_image_references, image_connection_e
 from app.services.chatgpt import PLAN_USAGE
 from app.services.media_files import remove_storage_file, validate_media
 from app.services.versioning import make_active
-from app.services.scene_timing import active_video_timing_matches
+from app.services.scene_timing import active_video_timing_matches, chain_frame_count, last_visible_frame_filter
 from app.services.end_frame import target_end_frame, extract_anchor
 from app.services.provider_io import log_provider, RemoteJobFailedError
 from app.services.video_capabilities import WAN_REFERENCE_LIMIT, video_capability_routes
@@ -138,44 +138,15 @@ def _probe_duration(path: str) -> float | None:
         return None
 
 
-def _extract_last_frame(video_path: str, dest_path: str) -> bool:
-    """Extract the last frame of `video_path` to `dest_path` as a JPG.
-
-    Used by scene-chaining: when scene N+1 has `chain_from_prev=True`, its
-    video gen takes scene N's actual last rendered frame (this JPG) as its
-    `first_frame_path`, producing a pixel-perfect handoff at the seam.
-
-    Implementation: seek to a few seconds before EOF (cheap), then decode
-    every frame in that tail window with `-update 1` (no `-frames:v 1`).
-    `-update` overwrites the same output file on each decoded frame, so
-    the final file on disk is the genuine last frame of the video.
-
-    Historical bug (fixed 2026-05): we used `-sseof -0.5 ... -frames:v 1`,
-    which writes the FIRST frame inside the last 0.5s window — i.e. ~12
-    frames (at 24fps) before the real end. Scene N+1's chained first
-    frame visibly differed from the end of scene N's video.
-
-    Returns True on success, False on failure (e.g. ffmpeg not installed,
-    video unreadable). Failure is non-fatal: chaining falls back to the
-    planned still on consumption.
-    """
-    import subprocess
+def _extract_last_frame(video_path: str, dest_path: str, count: int) -> bool:
+    """Cache the final frame shown on the song timeline as a JPEG for chaining."""
     try:
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         proc = subprocess.run(
             [
                 "ffmpeg", "-y", "-v", "error",
-                # Seek to 3s before EOF. Cheap (no full-video decode) and
-                # wide enough to cover any reasonable video framerate +
-                # GOP boundary so the decoder lands on a keyframe before
-                # the tail.
-                "-sseof", "-3",
-                "-i", video_path,
-                # Overwrite the output file on every decoded frame. After
-                # ffmpeg processes the entire tail window, the file on
-                # disk holds the *last* decoded frame. NO `-frames:v 1`
-                # here — that would stop at the first frame instead.
-                "-update", "1",
+                "-i", video_path, "-map", "0:v:0", "-an",
+                "-vf", last_visible_frame_filter(count), "-frames:v", "1", "-update", "1",
                 "-q:v", "2",              # high JPEG quality
                 dest_path,
             ],
@@ -254,7 +225,7 @@ async def _prepare_generated_video(scene: Scene, video_path: str) -> str:
     )
     try:
         extracted = await asyncio.to_thread(
-            _extract_last_frame, video_path, temporary_frame,
+            _extract_last_frame, video_path, temporary_frame, chain_frame_count(scene),
         )
         if not extracted:
             raise RuntimeError(
@@ -1071,7 +1042,10 @@ async def _generate_video_openrouter(scene: Scene, db: Session, model_cfg: dict,
 
         if end_frame_path:
             first_frame_path = _storage(scene.project_id, "extracted", f"scene_{scene.id}_start_{uuid.uuid4().hex}.png")
-            await asyncio.to_thread(extract_anchor, prev_scene.video_path, first_frame_path, last=True)
+            await asyncio.to_thread(
+                extract_anchor, prev_scene.video_path, first_frame_path,
+                last=True, frame_count=chain_frame_count(prev_scene),
+            )
 
     if not use_character_references and (not first_frame_path or not os.path.isfile(first_frame_path)):
         raise RuntimeError("Frame mode requires a first-frame image. Generate a still or choose another frame.")

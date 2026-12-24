@@ -28,7 +28,7 @@ def target_file(tmp_path):
 @pytest.mark.asyncio
 async def test_chained_wan_sends_both_anchors_and_records_recoverable_contract(test_engine, tmp_path, submitted_payloads, monkeypatch):
     def final_anchor(source, destination, **kwargs):
-        assert kwargs == {"last": True}
+        assert kwargs == {"last": True, "frame_count": 120}
         Path(destination).write_bytes(b"lossless-last-pixels")
     monkeypatch.setattr(generation, "extract_anchor", final_anchor)
     with Session(test_engine) as db:

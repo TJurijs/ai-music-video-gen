@@ -3,16 +3,19 @@ import json
 import os
 from pathlib import Path
 import re
+import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import ValidationError
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.config import provider_settings, settings
 from app.database import get_session
-from app.models import GenerationJob, Scene, YouTubeUpload
-from app.services import chatgpt, local_credentials as vault, youtube_auth, youtube_upload
+from app.models import GenerationJob, Scene, YouTubeShort, YouTubeUpload
+from app.services import chatgpt, local_credentials as vault, youtube_auth, youtube_upload, youtube_shorts
 from app.services.generation_service import _job_snapshot
 from app.services.media_files import storage_path_is_safe
 from app.services.scene_timing import active_video_timing_matches
@@ -133,6 +136,12 @@ def upload_status(assembly_id: int, db: Session = Depends(get_session)):
     return db.get(YouTubeUpload, assembly_id)
 
 
+@router.get("/youtube/exports/{assembly_id}/title")
+def full_video_title(assembly_id: int, db: Session = Depends(get_session)):
+    parent = youtube_shorts.uploaded_source(db, assembly_id)
+    return {"title": youtube_upload.video_title(parent.channel_id, parent.video_id)}
+
+
 def export_path(db: Session, assembly_id: int) -> Path:
     job = db.get(GenerationJob, assembly_id)
     if not job or job.job_type != "assembly" or job.status != "completed":
@@ -183,7 +192,8 @@ async def publish(
             raise HTTPException(400, "Choose a JPEG or PNG thumbnail.")
 
     path = export_path(db, assembly_id)
-    values = dict(channel_id=meta.channel_id, privacy=meta.privacy, status="running", progress=0, message=None)
+    values = dict(channel_id=meta.channel_id, title=meta.title, privacy=meta.privacy,
+                  status="running", progress=0, message=None)
     claim = insert(YouTubeUpload).values(assembly_id=assembly_id, **values).on_conflict_do_update(
         index_elements=["assembly_id"], set_=values,
         where=(YouTubeUpload.status == "failed") & YouTubeUpload.video_id.is_(None),
@@ -194,4 +204,98 @@ async def publish(
     export_path(db, assembly_id)
     db.commit()
     background_tasks.add_task(youtube_upload.upload, db.get_bind(), assembly_id, path, meta, image)
+    return {"status": "running"}
+
+
+@router.get("/youtube/exports/{assembly_id}/shorts")
+def shorts(assembly_id: int, db: Session = Depends(get_session)):
+    source = export_path(db, assembly_id)
+    youtube_shorts.uploaded_source(db, assembly_id)
+    rows = db.exec(select(YouTubeShort).where(
+        YouTubeShort.assembly_id == assembly_id,
+    ).order_by(YouTubeShort.created_at.desc())).all()
+    return [youtube_shorts.status(row, source) for row in rows]
+
+
+@router.post("/youtube/exports/{assembly_id}/shorts", status_code=202)
+def prepare_short(assembly_id: int, cut: youtube_shorts.Cut, background_tasks: BackgroundTasks,
+                  db: Session = Depends(get_session)):
+    return start_short(assembly_id, cut, background_tasks, db)
+
+
+@router.post("/youtube/exports/{assembly_id}/shorts/publish", status_code=202)
+def publish_direct(assembly_id: int, cut: youtube_shorts.Cut, data: youtube_shorts.PublishShort,
+                   background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
+    return start_short(assembly_id, cut, background_tasks, db, data)
+
+
+def short_metadata(parent: YouTubeUpload, data: youtube_shorts.PublishShort) -> youtube_upload.Publish:
+    channel = youtube_auth.status()
+    if (channel["issue"] or not channel["channel"] or channel["channel"]["id"] != data.channel_id
+            or data.channel_id != parent.channel_id):
+        raise HTTPException(409, "Reconnect the channel that uploaded the full video.")
+    if not channel["playlist_access"]:
+        raise HTTPException(409, "Enable playlists in Connections before uploading the Short.")
+    try:
+        return data.metadata(parent.video_id)
+    except ValidationError:
+        raise HTTPException(400, "Check the title and tags before uploading.") from None
+
+
+def start_short(assembly_id: int, cut: youtube_shorts.Cut, background_tasks: BackgroundTasks,
+                db: Session, data: youtube_shorts.PublishShort | None = None):
+    source = export_path(db, assembly_id)
+    parent = youtube_shorts.uploaded_source(db, assembly_id)
+    meta = short_metadata(parent, data) if data else None
+    duration, _, _ = youtube_shorts.source_info(source)
+    if cut.end_ms > duration:
+        raise HTTPException(400, "The selection extends beyond the export.")
+    short_id = uuid.uuid4().hex
+    youtube_shorts.preview_path(source, short_id)
+    db.add(YouTubeShort(id=short_id, assembly_id=assembly_id, channel_id=parent.channel_id,
+                       source_video_id=parent.video_id, title=meta.title if meta else "", **cut.model_dump()))
+    try:
+        db.flush()
+        export_path(db, assembly_id)
+        if meta and db.exec(select(YouTubeShort.id).where(
+            YouTubeShort.assembly_id == assembly_id, YouTubeShort.video_id.is_not(None),
+            YouTubeShort.start_ms == cut.start_ms, YouTubeShort.end_ms == cut.end_ms,
+        )).first():
+            db.rollback()
+            raise HTTPException(409, "This excerpt was already uploaded.")
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "A Short is already rendering or uploading. Check its progress.") from None
+    background_tasks.add_task(youtube_shorts.prepare, db.get_bind(), short_id, source, cut, meta)
+    return {"id": short_id}
+
+
+@router.post("/youtube/exports/{assembly_id}/shorts/{short_id}/publish", status_code=202)
+def publish_short(assembly_id: int, short_id: str, data: youtube_shorts.PublishShort,
+                  background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
+    source = export_path(db, assembly_id)
+    parent = youtube_shorts.uploaded_source(db, assembly_id)
+    short = db.get(YouTubeShort, short_id)
+    if (not short or short.assembly_id != assembly_id or short.source_video_id != parent.video_id
+            or short.channel_id != parent.channel_id or not short.checksum):
+        raise HTTPException(409, "Prepare and review this Short before uploading.")
+    meta = short_metadata(parent, data)
+    path = youtube_shorts.preview_path(source, short.id)
+    if not path.is_file():
+        raise HTTPException(409, "Preview missing. Prepare and review this Short again.")
+    try:
+        claim = db.execute(update(YouTubeShort).where(
+            YouTubeShort.id == short_id, YouTubeShort.status.in_(["ready", "failed"]),
+            YouTubeShort.video_id.is_(None), YouTubeShort.checksum == short.checksum,
+        ).values(status="running", title=meta.title, progress=0, message=None))
+        if claim.rowcount != 1:
+            raise HTTPException(409, "This Short changed or has already been uploaded. Refresh to check.")
+        export_path(db, assembly_id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This excerpt was already uploaded or another Short is in progress.") from None
+    background_tasks.add_task(youtube_upload.upload, db.get_bind(), assembly_id, path, meta, None,
+                              short_id=short_id)
     return {"status": "running"}

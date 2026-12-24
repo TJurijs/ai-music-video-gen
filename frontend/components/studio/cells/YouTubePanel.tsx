@@ -6,8 +6,9 @@ import { ArrowUpRight, ChevronDown, Loader2, Youtube } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { api } from "@/lib/api";
 import type { Project, Scene, Song } from "@/lib/types";
-import { defaultPlaylist, initialAudience, initialVisibility, tagLength, testEligible, youtubeLyrics, youtubeTags } from "@/lib/youtubeDefaults";
-import { useThumbnails, YouTubeThumbnails } from "./YouTubeThumbnails";
+import { defaultPlaylist, initialAudience, initialVisibility, tagLength, youtubeLyrics, youtubeTags } from "@/lib/youtubeDefaults";
+import { useThumbnail, YouTubeThumbnail } from "./YouTubeThumbnails";
+import YouTubeShorts from "./YouTubeShorts";
 
 export default function YouTubePanel({ assembly, project, song, scenes, player }: {
   assembly: number; project: Project; song?: Song; scenes: Scene[]; player: React.RefObject<HTMLVideoElement | null>;
@@ -24,10 +25,7 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
   const [privacy, setPrivacy] = useState<string>(initialVisibility);
   const [audience, setAudience] = useState<string>(initialAudience);
   const [synthetic, setSynthetic] = useState(true);
-  const thumbs = useThumbnails([project.id, project.created_at, assembly].join("/"));
-  const thumbnail = thumbs.draft.files[0];
-  const eligible = testEligible(privacy, audience);
-  const preparing = eligible && thumbs.draft.test;
+  const thumbnail = useThumbnail([project.id, project.created_at, assembly].join("/"));
   const connection = useQuery({ queryKey: ["connections"], queryFn: api.connections.status, refetchOnWindowFocus: "always" });
   const status = useQuery({
     queryKey: ["youtube-upload", assembly], queryFn: () => api.connections.uploadStatus(assembly),
@@ -39,7 +37,6 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
     onSettled: async () => { await status.refetch(); },
   });
   const saved = status.data;
-  const uploadedTest = thumbs.draft.test && (saved?.privacy === "public" || saved?.privacy === "unlisted");
   const yt = connection.data?.youtube;
   const channel = yt?.issue ? null : yt?.channel;
   const lists = useQuery({
@@ -60,14 +57,13 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
     : picked && !playlist ? "Review the playlist selection before uploading."
     : /[<>]/.test(title + description) ? "Remove < and > from the title and description."
     : bytes > 5000 ? "Shorten the description to 5,000 bytes."
-    : tagCount > 500 ? "Shorten your tags to 500 characters."
-    : preparing && thumbs.draft.files.length < 2 ? "Choose at least two thumbnails or turn off A/B preparation." : "";
+    : tagCount > 500 ? "Shorten your tags to 500 characters." : "";
   const settings = <Link href="/connections#youtube" target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
     {channel ? "Manage connection" : "Connect to YouTube"}<ArrowUpRight size={13}/>
   </Link>;
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!channel || !audience || busy || thumbs.loading || invalid || status.isError || saved?.video_id) return;
+    if (!channel || !audience || busy || thumbnail.loading || invalid || status.isError || saved?.video_id) return;
     if (!await confirm({
       title: "Upload to " + channel.name + "?",
       message: "“" + title.trim() + "” will be sent to YouTube as " + privacy + ". " + ({
@@ -77,7 +73,6 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
       }[privacy]) + "\n\nMade for kids? " + (audience === "kids" ? "Yes" : "No")
         + " · Synthetic content disclosure " + (synthetic ? "on" : "off")
         + (playlist ? `\nAdd to “${playlist.name}” (${playlist.privacy} playlist).` : "\nNo playlist selected.")
-        + (preparing ? "\nOnly thumbnail A will upload. Start your test in YouTube Studio." : "")
         + (saved?.status === "failed" ? "\nCheck YouTube Studio for a previous copy before retrying." : ""),
       confirmLabel: "Upload " + privacy + " video",
     })) return;
@@ -87,7 +82,7 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
       playlist_id: playlist?.id,
       made_for_kids: audience === "kids", synthetic, confirmed: true,
     }));
-    if (thumbnail) form.set("thumbnail", thumbnail);
+    if (thumbnail.file) form.set("thumbnail", thumbnail.file);
     publish.mutate(form);
   }
 
@@ -102,7 +97,7 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
         <span className="text-emerald-300">Uploaded to YouTube · {saved.privacy}</span>
         <a target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 text-accent"
           href={"https://studio.youtube.com/video/" + encodeURIComponent(saved.video_id) + "/edit"}>
-          {uploadedTest ? "Set up A/B test in Studio" : "Open in YouTube Studio"} <ArrowUpRight size={14}/></a>
+          Open in YouTube Studio <ArrowUpRight size={14}/></a>
         <a target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent"
           href={"https://www.youtube.com/watch?v=" + encodeURIComponent(saved.video_id)}>View video <ArrowUpRight size={14}/></a>
       </> : connection.isError || status.isError ? <>
@@ -118,8 +113,9 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
           <span className="ml-auto">{settings}</span>
         </>}
     </div>
-    {!busy && saved?.video_id && <YouTubeThumbnails state={thumbs} scenes={scenes} player={player}
-      eligible={uploadedTest} uploaded />}
+    {saved?.status === "completed" && saved.video_id && <YouTubeShorts assembly={assembly} parent={saved}
+      player={player} project={project} scenes={scenes} tags={suggestions} youtube={yt}/>}
+    {!busy && saved?.video_id && <YouTubeThumbnail state={thumbnail} scenes={scenes} player={player} uploaded />}
     {saved?.message && <p role="status" className="mt-2 text-xs text-amber-300">{saved.message}</p>}
     {publish.error && !saved?.video_id && !busy && <p role="alert" className="mt-2 text-xs text-red-300">{publish.error.message}</p>}
     {open && channel && !busy && !saved?.video_id && !connection.isError && !status.isError &&
@@ -151,16 +147,12 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
               <select className="studio-input" value={privacy} onChange={e => {
                 setPrivacy(e.target.value);
                 setPicked(undefined);
-                if (thumbs.draft.test && !testEligible(e.target.value, audience)) thumbs.update({ ...thumbs.draft, test: false });
               }}>
                 <option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option>
               </select>
             </label>
             <label><span className="studio-label">Made for kids?</span>
-              <select required className="studio-input" value={audience} onChange={e => {
-                setAudience(e.target.value);
-                if (thumbs.draft.test && !testEligible(privacy, e.target.value)) thumbs.update({ ...thumbs.draft, test: false });
-              }}>
+              <select required className="studio-input" value={audience} onChange={e => setAudience(e.target.value)}>
                 <option value="general">No</option><option value="kids">Yes</option>
               </select>
             </label>
@@ -182,12 +174,12 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
           </label>
           <div className="border-t border-white/10 pt-3">
             <h4 className="mb-2 font-medium">Thumbnail</h4>
-            <YouTubeThumbnails state={thumbs} scenes={scenes} player={player} eligible={eligible} />
+            <YouTubeThumbnail state={thumbnail} scenes={scenes} player={player} />
           </div>
           {invalid && <p role="alert" className="text-xs text-amber-300">{invalid}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-zinc-400">Music · Subscriber notifications off</span>
-            <button type="submit" className="studio-primary" disabled={!!invalid || thumbs.loading || !audience || busy}>
+            <button type="submit" className="studio-primary" disabled={!!invalid || thumbnail.loading || !audience || busy}>
               {busy && <Loader2 className="animate-spin" size={14} />}Review upload
             </button>
           </div>

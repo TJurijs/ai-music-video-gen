@@ -1,4 +1,17 @@
-import type { Scene } from "./types";
+import type { ProjectCosts, Scene } from "./types";
+
+// Each version's job total already includes earlier takes and retries.
+// Wait for every version instead of presenting a partial sum as the total.
+export function allVersionsCost(costs: (Pick<ProjectCosts, "total_usd"> | undefined)[]) {
+  if (!costs.length) return null;
+  let units = 0;
+  for (const cost of costs) {
+    if (!cost) return null;
+    // The costs endpoint reports amounts to four decimal places.
+    units += Math.round(cost.total_usd * 10000);
+  }
+  return units / 10000;
+}
 
 type Cut = Pick<Scene, "id" | "audio_start" | "audio_end">;
 

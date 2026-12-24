@@ -1,4 +1,5 @@
-"""Upload only the server-selected assembly. Never persist an upload URL or bearer token."""
+"""Upload a server-selected export or Short. Never persist upload URLs or bearer tokens."""
+import hashlib
 from pathlib import Path
 import re
 import time
@@ -9,7 +10,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session
 
-from app.models import YouTubeUpload
+from app.models import YouTubeShort, YouTubeUpload
 from app.services.youtube_auth import YouTubeError, upload_token
 
 
@@ -49,6 +50,23 @@ class Publish(BaseModel):
             "status": {"privacyStatus": self.privacy, "selfDeclaredMadeForKids": self.made_for_kids,
                        "containsSyntheticMedia": self.synthetic},
         }
+
+
+def video_title(channel_id: str, video_id: str) -> str:
+    """Read the current title, including changes made in YouTube Studio."""
+    try:
+        token = upload_token(channel_id)
+        result = httpx.get(
+            f"{DATA}/videos", headers={"Authorization": f"Bearer {token}"}, timeout=12,
+            params={"part": "snippet", "id": video_id, "fields": "items(id,snippet(channelId,title))"},
+        ).raise_for_status().json()
+        for item in result.get("items", []):
+            snippet = item["snippet"]
+            if item["id"] == video_id and snippet["channelId"] == channel_id and snippet["title"]:
+                return snippet["title"]
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        pass
+    raise YouTubeError("Could not read the full video's title from YouTube.")
 
 
 def playlists(channel_id: str) -> list[dict]:
@@ -145,11 +163,12 @@ def transfer(client, url, file, size, progress):
     raise YouTubeError(UNCERTAIN)
 
 
-def upload(engine, assembly_id: int, path: Path, meta: Publish, thumbnail: tuple[str, bytes] | None):
+def upload(engine, assembly_id: int, path: Path, meta: Publish, thumbnail: tuple[str, bytes] | None,
+           *, short_id: str | None = None):
     def save(**fields):
         with Session(engine) as db:
-            row = db.get(YouTubeUpload, assembly_id)
-            if not row or row.status != "running":
+            row = db.get(YouTubeShort, short_id) if short_id else db.get(YouTubeUpload, assembly_id)
+            if not row or row.assembly_id != assembly_id or row.status != "running":
                 raise YouTubeError("Upload is no longer active.")
             for key, value in fields.items():
                 setattr(row, key, value)
@@ -165,6 +184,13 @@ def upload(engine, assembly_id: int, path: Path, meta: Publish, thumbnail: tuple
                 except (httpx.HTTPError, KeyError, ValueError):
                     raise YouTubeError("Could not verify the selected playlist. Upload has not started.") from None
             with path.open("rb") as file:
+                if short_id:
+                    with Session(engine) as db:
+                        short = db.get(YouTubeShort, short_id)
+                        if (not short or short.status != "running" or short.assembly_id != assembly_id
+                                or short.channel_id != meta.channel_id
+                                or hashlib.file_digest(file, "sha256").hexdigest() != short.checksum):
+                            raise YouTubeError("The preview changed. Prepare and review the Short again.")
                 size = file.seek(0, 2)
                 url = video_session(client, meta, size)
                 result = transfer(client, url, file, size, lambda pct: save(progress=pct))

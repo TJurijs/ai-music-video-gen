@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import asyncio
+import json
 import os
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
@@ -18,6 +19,7 @@ from app.services.generation_state import (
     release_stale_scene_claim,
 )
 from app.services.assembly import assemble_project
+from app.services.youtube_shorts import active_short
 from app.services.provider_io import log_provider
 from app.services.media_files import storage_path_is_safe
 
@@ -327,6 +329,7 @@ async def trigger_assembly(
     project_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_session),
+    match_chains: bool = True,
 ):
     project = db.get(Project, project_id)
     if not project:
@@ -348,6 +351,8 @@ async def trigger_assembly(
             "Partial assembly requires a contiguous completed sequence starting at scene 1",
         )
 
+    if active_short(db, project_id):
+        raise HTTPException(409, "Wait for the Short to finish before replacing this export.")
     if db.exec(select(YouTubeUpload).join(GenerationJob).where(
         GenerationJob.project_id == project_id, YouTubeUpload.status == "running",
     )).first():
@@ -355,7 +360,7 @@ async def trigger_assembly(
     job = GenerationJob(
         project_id=project_id,
         job_type="assembly",
-        request_json='{"partial":true}' if done_count < len(scenes) else '{"partial":false}',
+        request_json=json.dumps({"partial": done_count < len(scenes), "match_chains": match_chains}),
         provider="ffmpeg",
         status="running",
         cost_usd=0.0,
@@ -363,6 +368,10 @@ async def trigger_assembly(
     )
     db.add(job)
     try:
+        db.flush()
+        if active_short(db, project_id):
+            db.rollback()
+            raise HTTPException(409, "Wait for the Short to finish before replacing this export.")
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -379,8 +388,18 @@ async def trigger_assembly(
         ) from exc
     db.refresh(job)
 
-    background_tasks.add_task(_assemble_bg, project_id, job.id)
+    background_tasks.add_task(_assemble_bg, project_id, job.id, match_chains)
     return {"message": f"Assembling {done_count} scenes", "project_id": project_id, "job_id": job.id}
+
+
+def _utc_iso(value: datetime | None) -> str | None:
+    # SQLite stores our UTC job timestamps without an offset. An ISO timestamp
+    # with no offset is interpreted in the browser's local time zone.
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
 @router.get("/assemble/{project_id}/status")
@@ -410,8 +429,8 @@ def get_assembly_status(project_id: int, db: Session = Depends(get_session)):
         "status": job.status,
         "url": url,
         "error": job.error,
-        "started_at": job.created_at.isoformat() if job.created_at else None,
-        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "started_at": _utc_iso(job.created_at),
+        "completed_at": _utc_iso(job.completed_at),
         "job_id": job.id,
     }
 
@@ -498,11 +517,13 @@ def get_project_status(project_id: int, db: Session = Depends(get_session)):
     }
 
 
-async def _assemble_bg(project_id: int, job_id: int):
+async def _assemble_bg(project_id: int, job_id: int, match_chains: bool = True):
     """Run assembly + update the GenerationJob row so the frontend can
     poll for completion + retrieve the final video URL."""
     try:
-        output = await asyncio.to_thread(assemble_project, project_id, engine, job_id)
+        output = await asyncio.to_thread(
+            assemble_project, project_id, engine, job_id, match_chains=match_chains,
+        )
         log_provider(f"Assembly complete: {output}")
         with Session(engine) as db:
             job = db.get(GenerationJob, job_id)

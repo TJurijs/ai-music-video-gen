@@ -182,7 +182,7 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
                   {songStatus === "complete" && <option value="new">+ New version…</option>}
                 </select>
               </label>}
-          {costs && costs.total_usd > 0 && <span className="hidden text-xs text-zinc-400 md:block" title={`Recorded cost across ${costs.job_count} jobs`}>Spent <strong className="ml-1 font-mono font-medium text-zinc-200">{fmtCost(costs.total_usd)}</strong></span>}
+          {costs && costs.total_usd > 0 && <span className="hidden whitespace-nowrap text-xs text-zinc-400 md:block" title={`Recorded cost across ${costs.job_count} jobs in this version`}>{versionOptions.length > 1 ? "This version" : "Spent"} <strong className="ml-1 font-mono font-medium text-zinc-200">{fmtCost(costs.total_usd)}</strong></span>}
           <div className="flex items-center gap-2"><ConnectionsLink fromProject /><ModelsButton project={project} scenes={scenes} />
           <ProjectDefaults project={project} scenes={scenes} onDirtyChange={setDefaultDrafts} preventApply={sceneDrafts || planDrafts} /></div>
         </div>
@@ -285,7 +285,8 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
           status={assembleStatus}
           expanded={active === stage.export}
         >
-          <StepAssembleCell project={project} scenes={scenes} song={song} costs={costs} />
+          <StepAssembleCell project={project} scenes={scenes} song={song} costs={costs}
+            versions={versions.data} active={active === stage.export} />
         </Cell>
 
         {next && <div className="mt-5 flex flex-wrap items-center justify-end gap-3">

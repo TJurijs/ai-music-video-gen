@@ -7,8 +7,11 @@ export function defaultPlaylist(items: { id: string; name: string }[], privacy: 
   const matches = items.filter(p => p.name.trim().toLowerCase() === "ai music videos");
   return privacy === "public" && matches.length === 1 ? matches[0].id : "";
 }
-export const testEligible = (privacy: string, audience: string) =>
-  (privacy === "public" || privacy === "unlisted") && audience === "general";
+
+// Older drafts stored the chosen thumbnail first. Keep it available on existing exports.
+export function savedThumbnail(draft?: { file?: File; files?: File[] }): File | null {
+  return draft?.file ?? draft?.files?.[0] ?? null;
+}
 
 export function youtubeLyrics(song: Song | undefined, scenes: Scene[]): string {
   let lyrics = song?.lyrics?.split("\n\n[Analysis error:")[0].trim();

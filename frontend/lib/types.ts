@@ -261,7 +261,7 @@ export interface Scene {
   // are mutually exclusive OpenRouter modes.
   video_reference_mode?: "frame" | "character";
   // Scene chaining: when on, video gen uses the PREVIOUS scene's extracted
-  // last frame as this scene's first_frame for pixel-perfect seams.
+  // last visible frame as the opening reference for this scene.
   chain_from_prev?: boolean;
   // Populated after every video gen — the URL of the JPG we extracted from
   // the rendered video's final frame, for the NEXT scene to chain from.

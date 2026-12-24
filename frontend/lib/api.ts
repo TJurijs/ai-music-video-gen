@@ -15,12 +15,24 @@ export type ConnectionState = {
   youtube: { configured: boolean; switch_pending: boolean; playlist_access: boolean; issue: string | null; channel: { id: string; name: string } | null };
 };
 export type YouTubeUpload = {
+  title: string | null;
   status: "running" | "failed" | "completed";
   progress: number;
   privacy: string;
   video_id: string | null;
   channel_id: string;
   message: string | null;
+};
+export type ShortRatio = "9:16" | "3:4" | "4:5" | "1:1";
+export type ShortCut = { start_ms: number; end_ms: number; focus: number; aspect_ratio: ShortRatio };
+export type YouTubeShort = ShortCut & Omit<YouTubeUpload, "status"> & {
+  id: string;
+  status: YouTubeUpload["status"] | "rendering" | "ready";
+  title: string;
+  url: string | null;
+};
+export type ShortPublish = {
+  channel_id: string; title: string; tags: string[]; playlist_id: string; confirmed: true;
 };
 
 function local<T>(path: string, method = "GET", body?: string | FormData) {
@@ -110,7 +122,15 @@ export const api = {
       "/youtube/playlists?channel_id=" + encodeURIComponent(channel)),
     disconnect: () => local<void>("/youtube/channel", "DELETE"),
     uploadStatus: (id: number) => local<YouTubeUpload | null>(`/youtube/exports/${id}`),
+    videoTitle: (id: number) => local<{title: string}>(`/youtube/exports/${id}/title`),
     publish: (id: number, form: FormData) => local<{status: string}>(`/youtube/exports/${id}`, "POST", form),
+    shorts: (id: number) => local<YouTubeShort[]>(`/youtube/exports/${id}/shorts`),
+    prepareShort: (id: number, cut: ShortCut) =>
+      local<{id: string}>(`/youtube/exports/${id}/shorts`, "POST", JSON.stringify(cut)),
+    uploadShort: (id: number, cut: ShortCut, data: ShortPublish) =>
+      local<{id: string}>(`/youtube/exports/${id}/shorts/publish`, "POST", JSON.stringify({cut, data})),
+    publishShort: (id: number, short: string, data: ShortPublish) =>
+      local<{status: string}>(`/youtube/exports/${id}/shorts/${short}/publish`, "POST", JSON.stringify(data)),
   },
   providers: {
     status: () => request<{ openrouter: boolean; fal: boolean }>("/providers"),
@@ -394,8 +414,8 @@ export const api = {
       }),
     cancelScene: (sceneId: number) =>
       request<{ message: string; scene_id: number }>(`/generation/scene/${sceneId}/cancel`, { method: "POST" }),
-    assemble: (projectId: number) =>
-      request<{ message: string; job_id: number }>(`/generation/assemble/${projectId}`, { method: "POST" }),
+    assemble: (projectId: number, matchChains = true) =>
+      request<{ message: string; job_id: number }>(`/generation/assemble/${projectId}?match_chains=${matchChains}`, { method: "POST" }),
     assembleDownloadUrl: (projectId: number) => `/api/generation/assemble/${projectId}/download`,
     assembleStatus: (projectId: number) =>
       request<{

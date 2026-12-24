@@ -260,7 +260,7 @@ def _reset_zombie_scenes():
     from datetime import datetime
     from sqlmodel import Session, select, or_, and_
     from app.database import engine as _engine
-    from app.models import Character, GenerationJob, Project, Scene, Song, YouTubeUpload
+    from app.models import Character, GenerationJob, Project, Scene, Song, YouTubeShort, YouTubeUpload
     from app.services.generation_service import _job_snapshot
 
     transient = {"generating_image", "generating_video"}
@@ -370,6 +370,15 @@ def _reset_zombie_scenes():
             upload.message = "Studio restarted during upload. Check YouTube Studio for a copy before retrying."
             db.add(upload)
 
+        interrupted_shorts = db.exec(select(YouTubeShort).where(
+            YouTubeShort.status.in_(["rendering", "running"]),
+        )).all()
+        for short in interrupted_shorts:
+            short.message = ("Studio restarted while preparing the Short. Prepare the preview again."
+                             if short.status == "rendering" else
+                             "Studio restarted during upload. Check YouTube Studio for a copy before retrying.")
+            short.status = "failed"
+
         interrupted_songs = db.exec(
             select(Song).where(
                 Song.status.in_(["pending", "generating", "analyzing"])
@@ -417,6 +426,7 @@ def _reset_zombie_scenes():
             or claimed
             or failed_jobs
             or interrupted_uploads
+            or interrupted_shorts
             or interrupted_songs
             or interrupted_characters
             or healed
@@ -425,6 +435,7 @@ def _reset_zombie_scenes():
             msg = []
             if stuck:  msg.append(f"reset {len(stuck)} zombie scene(s)")
             if failed_jobs: msg.append(f"failed {failed_jobs} interrupted local job(s)")
+            if interrupted_shorts: msg.append(f"reset {len(interrupted_shorts)} interrupted Short(s)")
             if interrupted_songs: msg.append(f"reset {len(interrupted_songs)} audio analysis task(s)")
             if interrupted_characters: msg.append(f"reset {len(interrupted_characters)} portrait task(s)")
             if healed: msg.append(f"healed {healed} stuck-pending scene(s) with assets on disk")

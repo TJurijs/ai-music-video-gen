@@ -153,12 +153,31 @@ Model defaults and prices live in [config.py](backend/app/config.py).
    check YouTube Studio before retrying.
    - Choose **Find frame in video** to search by scene, lyric or action, scrub
      through the export and capture a frame. JPEG and PNG files also work.
-   - **Prepare a thumbnail A/B test** lets you save two or three options in this
-     browser for the current export. Only A is sent with the video. Download
-     the alternatives and follow the link to start the [test in YouTube
-     Studio](https://support.google.com/youtube/answer/16391400?hl=en) on desktop.
-     Your channel needs advanced features and the video must be eligible.
-4. **Disconnect** removes local authorization. **Forget client** also removes
+4. After the full video is uploaded, choose **Create Short** in **Export**.
+   Studio uses the current uploaded export's local MP4, so keep that file.
+   Start at the player's position or pick a scene or lyric. Drag the selection,
+   trim either end, or enter times in minutes and seconds. The selection defaults
+   to 30 seconds and supports [up to three minutes](https://support.google.com/youtube/answer/15424877).
+   - Choose **9:16**, **3:4**, **4:5** or **1:1**. Drag the picture or move
+     the slider to position the crop for the whole clip. **Listen** plays the selection.
+   - Studio copies the full video’s YouTube title. Edit the Short title freely
+     or choose **Use video title** to restore it. If YouTube is unavailable,
+     Studio falls back to the saved upload title or the project name.
+   - Enable playlists in **Connections** on the same channel. Studio preselects
+     **AI Music** or **AI Music Videos** if unambiguous. **Upload to YouTube**
+     shows the destination and clip details. Once you confirm, Studio renders
+     and uploads the public Short with the Music category, general audience,
+     AI disclosure on and subscriber notifications off.
+   - Optionally use **Prepare preview** first to render a local MP4 with
+     the original audio. **Save Short** downloads a copy and **Edit Short**
+     reopens the draft. Upload uses this exact file unless you change the
+     trim, aspect ratio or crop position.
+   - The description starts with `full video` followed by the original YouTube URL. YouTube makes
+     [Shorts description URLs non-clickable](https://support.google.com/youtube/answer/13748639).
+     After publishing, choose **Set related video in Studio** to
+     [add a clickable link](https://support.google.com/youtube/answer/14075157)
+     to the full video if your channel has advanced features.
+5. **Disconnect** removes local authorization. **Forget client** also removes
    the desktop client from this machine. To revoke access at Google, use
    [Google Account connections](https://myaccount.google.com/connections).
    Neither action removes published videos. Google sign-in and uploads are UI-only.
@@ -191,8 +210,20 @@ Model defaults and prices live in [config.py](backend/app/config.py).
    In song and reference mode, an existing image plus cast references can guide
    the shot. Portraits alone also work without generating a paid still.
    Check the provider, timing, inputs and estimated cost before confirming.
+   Open a rendered clip and turn on **Autoplay** to review consecutive scenes
+   against the original song without exporting. **Replay cut** starts just
+   before the last transition. Playback stops at a missing or mistimed take.
+   Turn Autoplay off to loop the current clip.
 5. **Export** — Review the sequence and assemble the finished opening or full
    video. Complete missing shots and resolve overlapping takes first.
+   **Match chained clips** is on by default for linked scenes. At export,
+   Studio compares the frames on either side of each linked cut. If they
+   show the same shot, it can ease a small zoom or brightness jump. It skips
+   uncertain matches and ordinary cuts. The original takes, Autoplay preview
+   and song timing stay unchanged. Clear the checkbox to export without matching.
+   For projects with multiple plans, **Cost by version** shows each plan's
+   recorded spend. **All versions** includes paid retries and earlier takes.
+   Studio counts reused clips only where the generation charge was recorded.
 
 **Defaults** applies to the current plan version. Save to preserve scene overrides.
 Apply to all scenes requires confirmation and reports incompatible clips. Previous

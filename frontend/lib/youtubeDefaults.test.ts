@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Scene, Song } from "./types";
-import { defaultPlaylist, initialAudience, initialVisibility, sceneMatches, tagLength, testEligible, youtubeLyrics, youtubeTags } from "./youtubeDefaults";
+import { defaultPlaylist, initialAudience, initialVisibility, savedThumbnail, sceneMatches, tagLength, youtubeLyrics, youtubeTags } from "./youtubeDefaults";
 
 const project = { name: "Metro Remix", style: "cinematic", story_seed: "Two strangers sing a duet" } as Project;
 const song = { title: "Имя твоё", lyrics: "Имя твоё — Любовь.\nИмя твоё — Прощай." } as Song;
@@ -15,13 +15,16 @@ describe("YouTube export", () => {
     expect(defaultPlaylist([...items, { id: "z", name: "AI Music videos" }], "public")).toBe("");
     expect(defaultPlaylist([], "public")).toBe("");
   });
-  it("starts public with a general audience and leaves ineligible tests off", () => {
+  it("starts public with a general audience", () => {
     expect(initialVisibility).toBe("public");
     expect(initialAudience).toBe("general");
-    expect(testEligible(initialVisibility, initialAudience)).toBe(true);
-    expect(testEligible("unlisted", "general")).toBe(true);
-    expect(testEligible("public", "kids")).toBe(false);
-    expect(testEligible("private", "general")).toBe(false);
+  });
+  it("keeps the chosen thumbnail when opening an older export", () => {
+    const file = { name: "cover.jpg" } as File;
+    expect(savedThumbnail({ files: [file, { name: "unused.jpg" } as File] })).toBe(file);
+    expect(savedThumbnail({ file })).toBe(file);
+    expect(savedThumbnail({ files: [] })).toBeNull();
+    expect(savedThumbnail()).toBeNull();
   });
   it("uses the lyrics before transcription or scene fallbacks, without analysis errors", () => {
     expect(youtubeLyrics({ ...song, lyrics: song.lyrics + "\n\n[Analysis error: debug]" }, [scene])).toBe(song.lyrics);

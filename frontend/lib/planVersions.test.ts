@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { positionInScene, sceneAtPosition, songPosition, versionHref } from "./planVersions";
+import { allVersionsCost, positionInScene, sceneAtPosition, songPosition, versionHref } from "./planVersions";
+
+describe("export costs", () => {
+  it("counts each version once, including versions with no recorded charges", () => {
+    expect(allVersionsCost([0, 11.52, 10.4, 11.76].map(total_usd => ({ total_usd })))).toBe(33.68);
+    expect(allVersionsCost([{ total_usd: 0 }])).toBe(0);
+  });
+
+  it("adds sub-cent charges before rounding for display", () => {
+    expect(allVersionsCost([{ total_usd: 0.0061 }, { total_usd: 0.0062 }])).toBe(0.0123);
+  });
+
+  it("does not display an incomplete total", () => {
+    expect(allVersionsCost([])).toBeNull();
+    expect(allVersionsCost([{ total_usd: 1.5 }, undefined])).toBeNull();
+  });
+});
 
 const first = { id: 7, audio_start: 28, audio_end: 32 };
 const reply = { id: 8, audio_start: 32, audio_end: 36 };

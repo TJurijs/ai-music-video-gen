@@ -1,7 +1,36 @@
 """Keep generated versions tied to the song window they were made for."""
 import json
+from sqlalchemy.orm import object_session
 from sqlmodel import select
-from app.models import SceneAsset
+from app.models import Scene, SceneAsset
+
+EXPORT_FPS = 24
+
+
+def cut_frame_count(start: float, end: float, origin: float, fps: int = EXPORT_FPS) -> int:
+    """Round absolute song positions once, including for fractional scene lengths."""
+    return round((end - origin) * fps) - round((start - origin) * fps)
+
+
+def chain_frame_count(scene: Scene) -> int:
+    """Follow the export clock when caching a take's last visible frame."""
+    db = object_session(scene)
+    origin, end = scene.audio_start, scene.audio_end
+    if db is not None:
+        starts = select(Scene.audio_start).where(Scene.project_id == scene.project_id).order_by(Scene.order)
+        first = db.scalar(starts.limit(1))
+        following = db.scalar(starts.where(Scene.order > scene.order).limit(1))
+        if first is not None:
+            origin = first
+        if following is not None and following >= end - 0.001:
+            end = following
+    return max(1, cut_frame_count(scene.audio_start, end, origin))
+
+
+def last_visible_frame_filter(count: int) -> str:
+    """Trim extra provider frames or hold a short clip exactly as assembly does."""
+    return (f"setpts=PTS-STARTPTS,fps={EXPORT_FPS},tpad=stop_mode=clone:stop={count},"
+            f"trim=start_frame={count - 1}:end_frame={count},setpts=PTS-STARTPTS")
 
 
 def video_timing_matches(scene, asset) -> bool:
@@ -17,10 +46,13 @@ def video_timing_matches(scene, asset) -> bool:
         return False
 
 
-def active_video_timing_matches(db, scene) -> bool:
-    asset = db.exec(select(SceneAsset).where(SceneAsset.scene_id == scene.id,
+def active_video_asset(db, scene) -> SceneAsset | None:
+    return db.exec(select(SceneAsset).where(SceneAsset.scene_id == scene.id,
         SceneAsset.asset_type == "video", SceneAsset.is_active == True)).first()
-    return video_timing_matches(scene, asset)
+
+
+def active_video_timing_matches(db, scene) -> bool:
+    return video_timing_matches(scene, active_video_asset(db, scene))
 
 
 def preserve_video_timing(db, scene):

@@ -18,17 +18,28 @@ concat FILTER decodes each input and lets us scale+pad+fps-force each
 one to a common target spec before concatenating — slower but robust.
 """
 
+import json
 import os
 import subprocess
+import tempfile
+from pathlib import Path
 from typing import Optional
 from sqlmodel import Session, select
 from app.config import settings
 from app.models import Project, Scene, Song
-from app.services.scene_timing import active_video_timing_matches
+from app.services.scene_timing import EXPORT_FPS, active_video_asset, cut_frame_count, video_timing_matches
 
 
 def _run_ffmpeg(cmd: list[str]) -> None:
     """Run ffmpeg, raising with stderr on failure so callers see real errors."""
+    # A sequence of many matched joins can exceed the OS command line limit.
+    if "-filter_complex" in cmd and sum(map(len, cmd)) > 24000:
+        index = cmd.index("-filter_complex")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir, "assembly.txt")
+            path.write_text(cmd[index + 1], encoding="utf-8")
+            _run_ffmpeg([*cmd[:index], "-filter_complex_script", str(path), *cmd[index + 2:]])
+        return
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -99,22 +110,23 @@ def _pick_common_dims(
     target_h = min(d[1] for d in dims)
     target_w -= target_w % 2
     target_h -= target_h % 2
-    return (target_w, target_h, 24)
+    return (target_w, target_h, EXPORT_FPS)
 
 
 def _scene_frame_counts(scenes: list[Scene], fps: int) -> list[int]:
     """Round absolute cut positions once so fractional frames never accumulate."""
     origin = scenes[0].audio_start
-    cuts = [round((scene.audio_start - origin) * fps) for scene in scenes]
-    cuts.append(round((scenes[-1].audio_end - origin) * fps))
-    counts = [end - start for start, end in zip(cuts, cuts[1:])]
+    ends = [scene.audio_start for scene in scenes[1:]] + [scenes[-1].audio_end]
+    counts = [cut_frame_count(scene.audio_start, end, origin, fps) for scene, end in zip(scenes, ends)]
     for scene, count in zip(scenes, counts):
         if count <= 0:
             raise RuntimeError(f"Scene {scene.order} needs at least one frame on the song timeline.")
     return counts
 
 
-def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
+def assemble_project(
+    project_id: int, engine, job_id: int | None = None, *, match_chains: bool = True,
+) -> str:
     """Concatenate all done scenes, mux with song audio. Returns output path."""
     with Session(engine) as db:
         project = db.get(Project, project_id)
@@ -131,10 +143,20 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
             select(Song).where(Song.project_id == project_id)
         ).first()
 
-        stale_scenes = [
-            scene.order for scene in scenes
-            if scene.status == "done" and not active_video_timing_matches(db, scene)
-        ]
+        stale_scenes = []
+        links = []
+        for i, scene in enumerate(scenes):
+            if scene.status != "done":
+                continue
+            asset = active_video_asset(db, scene)
+            if not video_timing_matches(scene, asset):
+                stale_scenes.append(scene.order)
+            elif match_chains and i and scene.chain_from_prev and scene.order == scenes[i-1].order + 1:
+                # The user may have changed the setting since rendering this
+                # take. Respect the recorded source where one is available.
+                metadata = json.loads(asset.metadata_json or "{}") if asset else {}
+                if metadata.get("chained_from", scenes[i-1].id) == scenes[i-1].id:
+                    links.append(i)
         if stale_scenes:
             numbers = ", ".join(str(order) for order in stale_scenes)
             raise RuntimeError(
@@ -181,7 +203,7 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
         # Shouldn't happen in practice — ffprobe failing on every clip means
         # something's badly broken with the install. Fall back to 720p 16:9
         # so assembly still produces something rather than 500ing out.
-        target_w, target_h, target_fps = 1280, 720, 24
+        target_w, target_h, target_fps = 1280, 720, EXPORT_FPS
         print("[assembly] WARNING: couldn't probe any clip dimensions, "
               "falling back to 1280x720@24")
     else:
@@ -220,6 +242,9 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
     inputs: list[str] = []
     filter_parts: list[str] = []
     frame_counts = _scene_frame_counts(done_scenes, target_fps)
+    if links:
+        from app.services.chain_matching import chain_filters
+        corrections = chain_filters(clips, frame_counts, links, (target_w, target_h), target_fps)
     for i, (path, count) in enumerate(zip(clips, frame_counts)):
         inputs.extend(["-i", path])
         chain = (
@@ -228,9 +253,10 @@ def assemble_project(project_id: int, engine, job_id: int | None = None) -> str:
             + f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
             + f"setsar=1,fps={target_fps},format=yuv420p,"
             + f"tpad=stop_mode=clone:stop={count},trim=end_frame={count}"
-            + f"[v{i}]"
         )
-        filter_parts.append(chain)
+        if links and corrections[i]:
+            chain += "," + ",".join(corrections[i])
+        filter_parts.append(chain + f"[v{i}]")
     concat_inputs = "".join(f"[v{i}]" for i in range(len(clips)))
     filter_complex = (
         ";".join(filter_parts)

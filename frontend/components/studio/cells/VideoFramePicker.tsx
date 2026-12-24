@@ -26,8 +26,8 @@ async function capture(video: HTMLVideoElement, name: string) {
   throw new Error("Could not save this frame under 2 MB. Try a different frame.");
 }
 
-export default function VideoFramePicker({ scenes, src, start, slot, onChoose, onClose }: {
-  scenes: Scene[]; src: string; start: number; slot: string; onChoose: (file: File) => void; onClose: () => void;
+export default function VideoFramePicker({ scenes, src, start, onChoose, onClose }: {
+  scenes: Scene[]; src: string; start: number; onChoose: (file: File) => void; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const player = useRef<HTMLVideoElement>(null);
@@ -57,7 +57,7 @@ export default function VideoFramePicker({ scenes, src, start, slot, onChoose, o
     setError("");
     try {
       const stamp = clock(player.current.currentTime).replace(":", "-");
-      const file = await capture(player.current, "thumbnail-" + slot + "-" + stamp + ".jpg");
+      const file = await capture(player.current, "thumbnail-" + stamp + ".jpg");
       if (dialog.current?.open) onChoose(file);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not capture this frame.");
@@ -67,7 +67,7 @@ export default function VideoFramePicker({ scenes, src, start, slot, onChoose, o
   return <dialog ref={dialog} onCancel={onClose} aria-label="Find a thumbnail frame"
     className="m-auto max-h-[95dvh] w-[96vw] max-w-5xl overflow-y-auto rounded-xl border border-white/10 bg-surface-1 p-4 text-zinc-100 shadow-2xl backdrop:bg-black/80">
     <div className="mb-3 flex items-center justify-between">
-      <h3 className="font-semibold">Thumbnail {slot} · Find a frame</h3>
+      <h3 className="font-semibold">Thumbnail · Find a frame</h3>
       <button type="button" className="studio-button" aria-label="Close frame picker" onClick={onClose}><X size={15}/></button>
     </div>
     <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
