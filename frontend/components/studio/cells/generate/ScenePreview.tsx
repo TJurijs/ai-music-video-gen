@@ -67,7 +67,7 @@ export default function ScenePreview({ scene, scenes, song, onClose }: {
           </div>
           <div className="ml-auto flex items-center gap-2">
             <button type="button" role="switch" aria-checked={autoplay} disabled={!available}
-              title={available ? "Play consecutive scenes with the original song" : !songUrl ? "Autoplay needs the project song." : stop}
+              title={available ? "Play consecutive scenes with the original song and match chained clips as in Assembly." : !songUrl ? "Autoplay needs the project song." : stop}
               onClick={toggleAutoplay} className="studio-button !border-transparent !bg-transparent">
               Autoplay
               <span className={`flex h-5 w-9 items-center rounded-full p-0.5 ${autoplay ? "bg-accent" : "bg-zinc-600"}`}>

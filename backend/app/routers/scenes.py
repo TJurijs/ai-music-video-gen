@@ -2102,6 +2102,22 @@ def download_first_frame(scene_id: int, db: Session = Depends(get_session)):
     )
 
 
+@router.get("/{scene_id}/autoplay")
+def autoplay_scene_video(scene_id: int, db: Session = Depends(get_session), source: Optional[str] = None):
+    """Resolve the current take to a range-enabled, immutable playback URL."""
+    from app.services.scene_preview import prepare_autoplay
+
+    scene = db.get(Scene, scene_id)
+    if not scene:
+        raise HTTPException(404, "Scene not found")
+    # A sequence keeps its original song and take list while other renders
+    # can finish in the background. Never redirect a stale URL to a newer take.
+    if source is not None and source != _to_storage_url(scene.video_path):
+        raise HTTPException(409, "Scene video changed. Reopen the preview.")
+    path = prepare_autoplay(scene, db)
+    return RedirectResponse(_to_storage_url(path), headers={"Cache-Control": "no-store"})
+
+
 @router.get("/{scene_id}/preview-video")
 def preview_scene_video(scene_id: int, db: Session = Depends(get_session), download: bool = False):
     """Serve a cached clip with only the original song, using one media clock."""

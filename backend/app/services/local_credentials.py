@@ -20,7 +20,7 @@ def _directory() -> Path:
 ROOT = _directory()
 CLIENT = "YouTube/desktop-client.json"
 GRANT = "YouTube/channel.json"
-PROVIDERS = {"openrouter": "openrouter_api_key", "fal": "fal_api_key"}
+PROVIDERS = {"openrouter": "openrouter_api_key", "fal": "fal_api_key", "zernio": "zernio_api_key"}
 lock = RLock()
 
 
@@ -95,7 +95,7 @@ def provider_key(value: object) -> str:
 class ProviderSettings:
     def __init__(self, settings):
         self.settings = settings
-        self.defaults = {name: getattr(settings, attr) for name, attr in PROVIDERS.items()}
+        self.defaults = {name: getattr(settings, attr, "") for name, attr in PROVIDERS.items()}
         self.sources = {}
         for name, attr in PROVIDERS.items():
             try:

@@ -20,6 +20,7 @@ youtube-token*.json
 # Generated images, videos, extracted frames, lipsync clips,
 # uploaded songs, assembled outputs — all per-user, all huge.
 backend/storage/
+backend/backups/
 storage/
 .tmp_scrub_frames/
 

@@ -12,6 +12,7 @@ _PROJECT_ROOT = os.path.dirname(_BACKEND_DIR)
 
 
 class Settings(BaseSettings):
+    zernio_api_key: str = ""
     openrouter_api_key: str = ""
     fal_api_key: str = ""
     storage_dir: str = os.path.join(_BACKEND_DIR, "storage")

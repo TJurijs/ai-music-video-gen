@@ -14,8 +14,14 @@ from sqlmodel import Session
 
 from app.config import settings
 from app.models import Project, Scene, SceneAsset, Song
-from app.routers.scenes import preview_scene_video
-from app.services.scene_preview import prepare_scene_preview, preview_window
+from app.routers.scenes import autoplay_scene_video, preview_scene_video
+from app.services import scene_preview
+from app.services.scene_preview import (
+    prepare_autoplay,
+    prepare_scene_preview,
+    preview_window,
+)
+from app.services.urls import to_storage_url
 
 
 def test_preview_uses_original_variant_window_and_rejects_unknown_stale_timing():
@@ -101,3 +107,83 @@ def test_preview_missing_scene_returns_404(test_engine):
         with pytest.raises(HTTPException) as exc:
             preview_scene_video(999, db)
         assert exc.value.status_code == 404
+
+
+def test_autoplay_rejects_replaced_sources_and_skips_stale_neighbors(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+
+    def unexpected(*args):
+        pytest.fail("unlinked or stale cuts must not trigger matching")
+
+    monkeypatch.setattr(scene_preview, "_join_corrections", unexpected)
+    with Session(test_engine) as db:
+        project = Project(name="Changing takes")
+        db.add(project)
+        db.flush()
+        clip = tmp_path / "take.mp4"
+        clip.touch()
+        first = Scene(project_id=project.id, order=1, audio_start=0, audio_end=1,
+                      video_path=str(clip), status="done")
+        second = Scene(project_id=project.id, order=2, audio_start=1, audio_end=2,
+                       video_path=str(clip), status="done", chain_from_prev=True)
+        db.add_all([first, second])
+        db.flush()
+        variant = SceneAsset(scene_id=second.id, asset_type="video", file_path=str(clip),
+                             metadata_json='{"chained_from":null}')
+        db.add(variant)
+        db.commit()
+        url = to_storage_url(str(clip))
+        response = autoplay_scene_video(first.id, db, source=url)
+        assert response.status_code == 307
+        assert response.headers["location"] == url
+        assert response.headers["cache-control"] == "no-store"
+        with pytest.raises(HTTPException) as stale:
+            autoplay_scene_video(first.id, db, source="old.mp4")
+        assert stale.value.status_code == 409
+        variant.metadata_json = '{"audio_start":0,"audio_end":1}'
+        db.commit()
+        assert prepare_autoplay(first, db) == str(clip)
+        with pytest.raises(HTTPException) as timing:
+            prepare_autoplay(second, db)
+        assert timing.value.status_code == 409
+        variant.metadata_json = None
+        first.video_path = None
+        db.commit()
+        assert prepare_autoplay(second, db) == str(clip)
+
+
+def test_autoplay_combines_both_joins_and_falls_back_on_failure(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    monkeypatch.setattr(scene_preview, "_dimensions", lambda source: (320, 180, 24))
+    sampled = []
+
+    def corrections(left, right, counts, size, fps):
+        sampled.append((Path(left[0]).stem, Path(right[0]).stem, counts))
+        return [["outgoing"], ["incoming"]]
+
+    monkeypatch.setattr(scene_preview, "_join_corrections", corrections)
+    filters = []
+
+    def encode(scene, identity, args):
+        filters.append(args[args.index("-vf") + 1])
+        assert "-an" in args
+        raise subprocess.TimeoutExpired("ffmpeg", 120)
+
+    monkeypatch.setattr(scene_preview, "_encode_preview", encode)
+    with Session(test_engine) as db:
+        project = Project(name="Rolling chain")
+        db.add(project)
+        db.flush()
+        scenes = []
+        for i in range(3):
+            path = tmp_path / f"{i}.mp4"
+            path.touch()
+            scenes.append(Scene(
+                project_id=project.id, order=i + 1, audio_start=5 + i * 1.1, audio_end=5 + (i + 1) * 1.1,
+                chain_from_prev=i > 0, video_path=str(path), status="done",
+            ))
+        db.add_all(scenes)
+        db.commit()
+        assert prepare_autoplay(scenes[1], db) == scenes[1].video_path
+        assert sampled == [("0", "1", (26, 27)), ("1", "2", (27, 26))]
+        assert filters[0].endswith("trim=end_frame=27,incoming,outgoing")

@@ -20,7 +20,7 @@ export function isSceneBusy(scene: Scene): boolean {
 export function hasVideoUpdates(scene: Scene): boolean {
   if (scene.status !== "done" || scene.video_timing_stale || isSceneBusy(scene)) return false;
   const take = scene.assets?.find(asset => asset.asset_type === "video" && asset.is_active);
-  if (!take || take.model_used === "uploaded") return false;
+  if (!take) return false;
 
   // Older takes have no prompt snapshot. Compare the active revision with
   // the last saved prompt before the take, including edits reverted by typing.
@@ -29,9 +29,20 @@ export function hasVideoUpdates(scene: Scene): boolean {
   if (current && current.created_at > take.created_at) {
     const previous = versions.filter(v => v.created_at <= take.created_at)
       .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
-    if (current.text.trim() !== previous?.text.trim()) return true;
+    if (current.text.trim() !== previous?.text.trim()) {
+      if (take.model_used !== "uploaded") return true;
+      // An edit of a Studio take can be regenerated from a new motion
+      // prompt. Keep unrelated imports out of the paid batch.
+      try {
+        const source = JSON.parse(take.metadata_json || "{}")?.source_asset_id;
+        return scene.assets?.some(a => a.id === source && a.asset_type === "video"
+          && !!a.model_used && a.model_used !== "uploaded") ?? false;
+      } catch {
+        return false;
+      }
+    }
   }
-  if (!take.metadata_json) return false;
+  if (take.model_used === "uploaded" || !take.metadata_json) return false;
   try {
     const recorded = JSON.parse(take.metadata_json);
     if (typeof recorded?.target_end_frame_used === "boolean" &&

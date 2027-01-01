@@ -15,8 +15,8 @@ from app.models import Project, Scene, SceneAsset
 from app.services import assembly, chain_matching
 from app.services.end_frame import extract_anchor
 from app.services.generation_service import _extract_last_frame
+from app.services.scene_preview import prepare_autoplay
 from app.services.scene_timing import chain_frame_count
-
 
 media = pytest.mark.skipif(
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg required"
@@ -172,8 +172,9 @@ def test_automatic_match_reduces_jump_without_moving_frames(
         db.add(project)
         db.flush()
         pid = project.id
+        scenes = []
         for i, clip in enumerate(clips):
-            db.add(
+            scenes.append(
                 Scene(
                     project_id=pid,
                     order=i + 1,
@@ -184,11 +185,24 @@ def test_automatic_match_reduces_jump_without_moving_frames(
                     video_path=str(clip),
                 )
             )
+        db.add_all(scenes)
         db.commit()
+        autoplay = [Path(prepare_autoplay(scene, db)) for scene in scenes]
+        for scene, path in zip(scenes, autoplay):
+            previous = path.stat().st_mtime_ns
+            assert prepare_autoplay(scene, db) == str(path)
+            assert path.stat().st_mtime_ns == previous
+        # Replacing a neighbor in place invalidates both corrected clips.
+        clips[1].touch()
+        assert prepare_autoplay(scenes[0], db) != str(autoplay[0])
 
     raw = _read(assembly.assemble_project(pid, test_engine, match_chains=False))
     matched = _read(assembly.assemble_project(pid, test_engine))
     assert len(raw) == len(matched) == 96
+    preview = np.concatenate([_read(path) for path in autoplay])
+    assert len(preview) == 96
+    assert abs(preview[47].mean() - preview[48].mean()) < 1
+    assert np.abs(preview[47:49] - matched[47:49]).mean() < 2
     assert abs(raw[47].mean() - raw[48].mean()) > 2.5
     assert abs(matched[47].mean() - matched[48].mean()) < 1
     assert (

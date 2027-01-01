@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from app.database import get_session, engine
 from app.models import Project, Song, Scene, Character, CharacterAsset, GenerationJob, YouTubeUpload, ProjectRepository
+from app.models import PlaylistLibrary
 from studio.portable import repository_status
 from app.config import AssistantModel, IMAGE_MODELS, settings
 from app.services import openrouter, pricing
@@ -17,6 +18,7 @@ from app.services.cast import casting_plan, mentions_character, scene_text
 from app.services.image_models import image_connection_error, image_extension, validate_image_model
 from app.services.urls import to_storage_url
 from app.services.youtube_shorts import active_short
+from app.services import social_sources, social_video
 from app.services.media_files import (
     IMAGE_EXTENSIONS,
     MAX_IMAGE_UPLOAD_BYTES,
@@ -62,6 +64,13 @@ class ProjectUpdate(BaseModel):
     story_seed: Optional[str] = None
 
 
+def _version_costs():
+    # Sum before joining scenes so every billable attempt is counted once.
+    return (select(GenerationJob.project_id, func.sum(GenerationJob.cost_usd).label("total_usd"),
+                   func.count(GenerationJob.id).label("job_count"))
+            .where(GenerationJob.billable()).group_by(GenerationJob.project_id).subquery())
+
+
 @router.get("")
 def list_projects(db: Session = Depends(get_session)):
     # Keep one card per root. Count songs and scenes in separate joins so a
@@ -76,6 +85,10 @@ def list_projects(db: Session = Depends(get_session)):
             select(Project, func.count(Song.id))
             .outerjoin(Song, Song.project_id == Project.id)
             .where(Project.plan_version_root_id.is_(None))
+            .where(Project.id.not_in(select(GenerationJob.project_id).where(
+                GenerationJob.job_type == social_sources.SOURCE)))
+            .where(Project.id.not_in(select(PlaylistLibrary.storage_project).where(
+                PlaylistLibrary.storage_project.is_not(None))))
             .group_by(Project.id).order_by(Project.created_at.desc(), Project.id.desc())
         )
     }
@@ -94,12 +107,14 @@ def list_projects(db: Session = Depends(get_session)):
                 covers[project_id] = to_storage_url(path, cache_bust=mutable)
                 break
 
-    for version_id, root_id, name, total, done, linked in db.exec(
+    costs = _version_costs()
+    for version_id, root_id, name, total, done, linked, spent in db.exec(
         select(Project.id, Project.plan_version_root_id, Project.plan_version_name,
                func.count(Scene.id), func.sum(case((Scene.status == "done", 1), else_=0)),
-               ProjectRepository.project_id)
+               ProjectRepository.project_id, costs.c.total_usd)
         .outerjoin(Scene, Scene.project_id == Project.id)
         .outerjoin(ProjectRepository, ProjectRepository.project_id == Project.id)
+        .outerjoin(costs, costs.c.project_id == Project.id)
         .group_by(Project.id).order_by(Project.id)
     ):
         card = projects.get(root_id or version_id)
@@ -110,7 +125,8 @@ def list_projects(db: Session = Depends(get_session)):
             summary["has_repository"] = True
         if root_id is None:
             card.update(summary)
-        card["plan_versions"].append({"id": version_id, "name": name or "V1 · Original", **summary})
+        card["plan_versions"].append({"id": version_id, "name": name or "V1 · Original",
+                                      "total_usd": round(spent or 0, 4), **summary})
     return list(projects.values())
 
 
@@ -125,11 +141,14 @@ def list_plan_versions(project_id: int, db: Session = Depends(get_session)):
     if not project:
         raise HTTPException(404, "Project not found")
     root = project.plan_version_root_id or project.id
+    costs = _version_costs()
     return [
         {"id": version.id, "name": version.plan_version_name or "V1 · Original",
-         "scene_count": count}
-        for version, count in db.exec(
-            select(Project, func.count(Scene.id)).outerjoin(Scene, Scene.project_id == Project.id)
+         "scene_count": count, "total_usd": round(spent or 0, 4), "job_count": jobs or 0}
+        for version, count, spent, jobs in db.exec(
+            select(Project, func.count(Scene.id), costs.c.total_usd, costs.c.job_count)
+            .outerjoin(Scene, Scene.project_id == Project.id)
+            .outerjoin(costs, costs.c.project_id == Project.id)
             .where((Project.id == root) | (Project.plan_version_root_id == root))
             .group_by(Project.id).order_by(Project.id)
         )
@@ -374,6 +393,8 @@ def delete_project(project_id: int, db: Session = Depends(get_session)):
         raise HTTPException(404, "Project not found")
     if active_short(db, project_id):
         raise HTTPException(409, "Wait for the Short to finish before deleting the project.")
+    if social_video.active(db, project_id):
+        raise HTTPException(409, "Wait for the social video to finish before deleting the project.")
     if db.exec(select(YouTubeUpload).join(GenerationJob).where(
         GenerationJob.project_id == project_id, YouTubeUpload.status == "running",
     )).first():

@@ -35,8 +35,25 @@ def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
 
 
 def create_db_and_tables():
+    # Older thumbnail errors have no timestamp. Capture the last possible
+    # write before creating the tracking table so restarts cannot move it.
+    legacy = None
+    if os.path.isfile(_DB_PATH):
+        last_write = os.path.getmtime(_DB_PATH)
+        try:
+            wal = os.stat(_DB_PATH + "-wal")
+            if wal.st_size:
+                last_write = max(last_write, wal.st_mtime)
+        except FileNotFoundError:
+            pass
+        if not inspect(engine).has_table("youtubethumbnaillimit"):
+            legacy = last_write
+            backup_database("YouTube thumbnail retry tracking")
     SQLModel.metadata.create_all(engine)
     _auto_migrate_columns()
+    if legacy is not None:
+        from app.services.youtube_thumbnails import import_legacy_limits
+        import_legacy_limits(engine, legacy)
 
 
 def backup_database(reason: str = "schema migration") -> str | None:
@@ -62,6 +79,11 @@ def backup_database(reason: str = "schema migration") -> str | None:
 
 def ensure_integrity_indexes() -> None:
     """Add race-proof invariants that SQLite can enforce on existing DBs."""
+    # Install the replacement before retiring the old, stricter index.
+    # Existing published and pending posts stay protected throughout.
+    from app.models import SocialPost
+
+    active_delivery = next(i for i in SocialPost.__table__.indexes if i.name == "uq_social_active_delivery")
     statements = [
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_scene_project_order "
         "ON scene(project_id, \"order\")",
@@ -78,6 +100,8 @@ def ensure_integrity_indexes() -> None:
         "WHERE job_type = 'assembly' AND status = 'running'",
     ]
     with engine.begin() as connection:
+        active_delivery.create(connection, checkfirst=True)
+        connection.execute(text("DROP INDEX IF EXISTS uq_social_delivery"))
         for statement in statements:
             connection.execute(text(statement))
 

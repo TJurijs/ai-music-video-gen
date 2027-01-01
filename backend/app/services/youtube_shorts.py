@@ -1,4 +1,4 @@
-"""Render a square or portrait excerpt of a previously uploaded assembly."""
+"""Render a square or portrait excerpt for local review or social publishing."""
 
 import hashlib
 import logging
@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
-from app.models import GenerationJob, YouTubeShort, YouTubeUpload
+from app.models import GenerationJob, SocialVideo, YouTubeShort, YouTubeUpload
 from app.services.media_files import (
     remove_storage_file,
     storage_path_is_safe,
@@ -25,11 +25,15 @@ from app.services.youtube_upload import Publish, upload
 HEIGHTS = {"9:16": 1920, "3:4": 1440, "4:5": 1350, "1:1": 1080}
 
 
+WATCH_URL = "https://www.youtube.com/watch?v="
+
+
 class Cut(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     start_ms: int = Field(ge=0)
     end_ms: int = Field(gt=0)
     focus: int = Field(ge=0, le=100, default=50)
+    fit: bool = False
     aspect_ratio: Literal["9:16", "3:4", "4:5", "1:1"] = "9:16"
 
     @model_validator(mode="after")
@@ -44,15 +48,17 @@ class PublishShort(BaseModel):
     channel_id: str = Field(min_length=1, max_length=128)
     title: str = Field(min_length=1, max_length=100, pattern=r"^[^<>\r\n]+$")
     tags: list[str] = Field(default_factory=list)
+    hashtags: str = Field(default="", max_length=510, pattern=r"^(?:#[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*(?: #[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*){0,4})?$")
     playlist_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     confirmed: Literal[True]
 
-    def metadata(self, source_id: str) -> Publish:
+    def metadata(self, *, public_video_id: str | None) -> Publish:
+        link = f"Full video on my channel\n{WATCH_URL}{public_video_id}" if public_video_id else ""
         return Publish(
             channel_id=self.channel_id,
             title=self.title,
             tags=self.tags,
-            description=f"full video https://www.youtube.com/watch?v={source_id}",
+            description="\n\n".join(part for part in (link, self.hashtags) if part),
             playlist_id=self.playlist_id,
             privacy="public",
             made_for_kids=False,
@@ -108,6 +114,18 @@ def source_info(source: Path):
         ) from None
 
 
+def fit_filter(height: int) -> str:
+    """Keep the original image, cropping only a dim, blurred background."""
+    small = height // 8 * 2
+    return (
+        "split=2[a][b];"
+        f"[a]scale=270:{small}:force_original_aspect_ratio=increase,crop=270:{small},"
+        f"gblur=sigma=12,eq=brightness=-0.16,scale=1080:{height},setsar=1[bg];"
+        f"[b]scale=1080:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuv420p"
+    )
+
+
 def render(source: Path, target: Path, cut: Cut) -> str:
     """Encode the selected interval once. Both preview and transfer use this file."""
     total_ms, _, _ = source_info(source)
@@ -148,7 +166,7 @@ def render(source: Path, target: Path, cut: Cut) -> str:
                 "-map_chapters",
                 "-1",
                 "-vf",
-                f"{crop},scale=1080:{height}:flags=lanczos,setsar=1,format=yuv420p",
+                fit_filter(height) if cut.fit else f"{crop},scale=1080:{height}:flags=lanczos,setsar=1,format=yuv420p",
                 "-c:v",
                 "libx264",
                 "-crf",
@@ -201,6 +219,7 @@ def prepare(engine, short_id: str, source: Path, cut: Cut, publish: Publish | No
                     YouTubeShort.status.in_(["ready", "failed"]),
                     YouTubeShort.video_id.is_(None),
                     YouTubeShort.title == "",
+                    YouTubeShort.id.not_in(select(SocialVideo.source).where(SocialVideo.assembly_id == row.assembly_id)),
                 )
             ).all()
             stale = [preview_path(source, item.id) for item in old]
@@ -233,6 +252,7 @@ def status(row: YouTubeShort, source: Path) -> dict:
     file = preview_path(source, row.id)
     return {
         **row.model_dump(exclude={"checksum", "created_at"}),
+        "message": row.message or row.thumbnail_error,
         "aspect_ratio": row.aspect_ratio or "9:16",
         "url": to_storage_url(str(file)) if row.checksum and file.is_file() else None,
     }

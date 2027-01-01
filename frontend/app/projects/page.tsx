@@ -5,10 +5,13 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import StudioMark from "@/components/studio/StudioMark";
+import SunoEditor from "@/components/studio/SunoEditor";
 import ProjectRepoLink from "@/components/studio/ProjectRepoLink";
-import { Film, Plus, ArrowUpRight, Search, Trash2, Wand2, Loader2 } from "lucide-react";
+import { Film, Plus, ArrowUpRight, Search, Trash2, Wand2, Loader2, Share2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { portraitCover } from "@/lib/projectMedia";
+import { allVersionsCost, selectedVersion } from "@/lib/planVersions";
+import ProjectSpend from "@/components/studio/ProjectSpend";
 import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project } from "@/lib/types";
 import ModelsButton from "@/components/studio/ModelsButton";
@@ -25,6 +28,7 @@ export default function ProjectsPage() {
   const { data: projects = [], isLoading, error: projectsError, refetch, isFetching } = useQuery({
     queryKey: ["projects"],
     queryFn: api.projects.list,
+    refetchOnMount: "always",
   });
 
   const visible = projects.filter(project => [project.name,...(project.plan_versions || []).map(v => v.name)].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
@@ -60,7 +64,7 @@ export default function ProjectsPage() {
       <header className="border-b border-white/10 bg-surface-1">
         <div className="workspace flex flex-wrap items-center justify-between gap-3 py-4">
           <div className="flex items-center gap-2.5 font-semibold tracking-tight"><StudioMark />Music Video Studio</div>
-          <div className="flex flex-wrap items-center gap-2"><ConnectionsLink /><ModelsButton /><button onClick={() => setShowNew(true)} className="studio-primary"><Plus className="h-4 w-4" />New project</button></div>
+          <div className="flex flex-wrap items-center gap-2"><Link className="studio-button" href="/social"><Share2 size={14}/>Social Media</Link><ConnectionsLink /><ModelsButton /><SunoEditor/><button onClick={() => setShowNew(true)} className="studio-primary"><Plus className="h-4 w-4" />New project</button></div>
         </div>
       </header>
       <main className="workspace pb-12">
@@ -191,8 +195,9 @@ function ProjectCard({ project, onDelete }: {
   onDelete: (id:number, version:string) => void;
 }) {
   const versions = project.plan_versions || [];
-  const [selection, setSelection] = useState(project.id);
-  const current = versions.find(v => v.id === selection) || versions.find(v => v.id === project.id) || project;
+  const [selection, setSelection] = useState<number>();
+  const version = selectedVersion(versions, selection);
+  const current = version ?? project;
   const count = current.scene_count || 0;
   const done = current.scenes_done || 0;
   const needsPortrait = !current.cover_url && count > 0 && done === 0;
@@ -221,12 +226,13 @@ function ProjectCard({ project, onDelete }: {
           {count > 0 && done === count && <span className="text-emerald-300">All rendered</span>}
         </div>
         <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/10"><div className={done === count ? "h-full bg-emerald-400" : "h-full bg-accent"} style={{width: count ? (100 * done / count)+"%" : "0%"}}/></div>
+        <ProjectSpend total={allVersionsCost(versions)} current={versions.length > 1 ? version?.total_usd : undefined}/>
       </div>
     </Link>
     <div className="flex min-h-14 items-center justify-between gap-3 px-4 py-2">
-      {versions.length > 1 ? <select aria-label={"Plan version for "+project.name} value={current.id} onChange={e => setSelection(Number(e.target.value))}
+      {versions.length > 1 ? <select aria-label={"Plan version for "+project.name} title={current.name} value={current.id} onChange={e => setSelection(Number(e.target.value))}
         className="min-w-0 max-w-full flex-1 rounded-md border border-white/10 bg-surface px-2 py-1.5 text-xs text-zinc-200">
-        {versions.map(v => <option value={v.id} key={v.id}>{v.name} · {v.scene_count} scenes</option>)}
+        {versions.map(v => <option value={v.id} key={v.id}>{v.name}</option>)}
       </select> : <span className="text-xs text-zinc-400">{new Date(project.created_at).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})}</span>}
       {current.has_repository && <ProjectRepoLink id={current.id} compact />}
       <button type="button" className="rounded-md p-2 text-zinc-500 hover:bg-red-400/10 hover:text-red-300" onClick={()=>onDelete(current.id,current.name)} aria-label={"Delete " + title} title={"Delete " + title}><Trash2 className="h-4 w-4"/></button>

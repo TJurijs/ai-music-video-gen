@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GripVertical } from "lucide-react";
 import type { ShortCut } from "@/lib/api";
 import { assemblyRanges } from "@/lib/sceneSequence";
@@ -7,6 +7,35 @@ import type { Scene } from "@/lib/types";
 import { clockMs, moveCut, parseMs, trimCut } from "@/lib/youtubeShorts";
 
 type Edge = "start_ms" | "end_ms";
+
+// Sample imported videos locally without moving the editor's playhead.
+function Filmstrip({src}: {src:string}) {
+  const strip = useRef<HTMLCanvasElement>(null);
+  useEffect(()=>{
+    const ctx=strip.current?.getContext("2d");
+    if(!ctx) return;
+    const video=document.createElement("video");
+    video.muted=true;
+    video.playsInline=true;
+    video.preload="metadata";
+    let frame=0;
+    function seek(){
+      if(frame<10 && Number.isFinite(video.duration)) video.currentTime=(frame+.5)*video.duration/10;
+    }
+    video.onloadedmetadata=seek;
+    video.onseeked=()=>{
+      const {videoWidth:w,videoHeight:h}=video;
+      if(!w || !h)return;
+      const side=Math.min(w,h);
+      ctx.drawImage(video,(w-side)/2,(h-side)/2,side,side,frame*112,0,112,112);
+      frame++;
+      seek();
+    };
+    video.src=src;
+    return ()=>{video.onloadedmetadata=video.onseeked=null;video.removeAttribute("src");video.load();};
+  },[src]);
+  return <canvas aria-hidden ref={strip} width={1120} height={112} className="absolute inset-0 h-full w-full"/>;
+}
 
 function TimeField({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
   const [draft, setDraft] = useState<string>();
@@ -33,7 +62,8 @@ function TimeField({ label, value, onChange }: { label: string; value: number; o
   </label>;
 }
 
-export default function ShortTimeline({ total, cut, time, scenes, change }: {
+export default function ShortTimeline({ total, cut, time, scenes, change, src }: {
+  src?:string;
   total: number; cut: ShortCut; time: number; scenes: Scene[];
   change: (cut: ShortCut, seekTo?: number) => void;
 }) {
@@ -77,6 +107,7 @@ export default function ShortTimeline({ total, cut, time, scenes, change }: {
         }}
         onLostPointerCapture={() => { drag.current = null; }}>
         <div className="pointer-events-none absolute inset-0 flex overflow-hidden rounded-md bg-surface-3">
+          {!ranges.length && src && <Filmstrip src={src}/>}
           {ranges.map(({ scene, start, end }) => {
             const src = scene.extracted_last_frame_url || scene.reference_image_url;
             return <div key={scene.id} className="h-full min-w-0 border-r border-black/40" style={{ width: pos((end-start)*1000) }}>
@@ -108,7 +139,7 @@ export default function ShortTimeline({ total, cut, time, scenes, change }: {
           onClick={() => move(cut.start_ms, sec*1000)}>{sec}s</button>)}
       </div>
     </div>
-    <label className="block">
+    {ranges.length>0 && <label className="block">
       <span className="sr-only">Start at scene</span>
       <select className="studio-input" value="" onChange={e => {
         const start = Number(e.target.value);
@@ -119,6 +150,6 @@ export default function ShortTimeline({ total, cut, time, scenes, change }: {
           #{scene.order} · {clockMs(start*1000)} · {(scene.lyrics_segment || scene.description || "").slice(0, 68)}
         </option>)}
       </select>
-    </label>
+    </label>}
   </div>;
 }

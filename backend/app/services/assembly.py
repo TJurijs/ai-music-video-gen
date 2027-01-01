@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Optional
 from sqlmodel import Session, select
 from app.config import settings
-from app.models import Project, Scene, Song
+from app.models import Project, Scene, SceneAsset, Song
 from app.services.scene_timing import EXPORT_FPS, active_video_asset, cut_frame_count, video_timing_matches
 
 
@@ -124,6 +124,26 @@ def _scene_frame_counts(scenes: list[Scene], fps: int) -> list[int]:
     return counts
 
 
+def linked_take(previous: Scene, current: Scene, asset: SceneAsset | None) -> bool:
+    """Respect the rendered source even if the chain setting changed later."""
+    if not current.chain_from_prev or current.order != previous.order + 1:
+        return False
+    metadata = json.loads(asset.metadata_json or "{}") if asset else {}
+    return metadata.get("chained_from", previous.id) == previous.id
+
+
+def clip_filter(width: int, height: int, fps: int, count: int, corrections: list[str]) -> str:
+    """Use one transform and frame clock for the preview and the final cut."""
+    return ",".join([
+        "setpts=PTS-STARTPTS",
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
+        f"setsar=1,fps={fps},format=yuv420p",
+        f"tpad=stop_mode=clone:stop={count},trim=end_frame={count}",
+        *corrections,
+    ])
+
+
 def assemble_project(
     project_id: int, engine, job_id: int | None = None, *, match_chains: bool = True,
 ) -> str:
@@ -151,12 +171,8 @@ def assemble_project(
             asset = active_video_asset(db, scene)
             if not video_timing_matches(scene, asset):
                 stale_scenes.append(scene.order)
-            elif match_chains and i and scene.chain_from_prev and scene.order == scenes[i-1].order + 1:
-                # The user may have changed the setting since rendering this
-                # take. Respect the recorded source where one is available.
-                metadata = json.loads(asset.metadata_json or "{}") if asset else {}
-                if metadata.get("chained_from", scenes[i-1].id) == scenes[i-1].id:
-                    links.append(i)
+            elif match_chains and i and linked_take(scenes[i-1], scene, asset):
+                links.append(i)
         if stale_scenes:
             numbers = ", ".join(str(order) for order in stale_scenes)
             raise RuntimeError(
@@ -247,16 +263,8 @@ def assemble_project(
         corrections = chain_filters(clips, frame_counts, links, (target_w, target_h), target_fps)
     for i, (path, count) in enumerate(zip(clips, frame_counts)):
         inputs.extend(["-i", path])
-        chain = (
-            f"[{i}:v]setpts=PTS-STARTPTS,"
-            + f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-            + f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
-            + f"setsar=1,fps={target_fps},format=yuv420p,"
-            + f"tpad=stop_mode=clone:stop={count},trim=end_frame={count}"
-        )
-        if links and corrections[i]:
-            chain += "," + ",".join(corrections[i])
-        filter_parts.append(chain + f"[v{i}]")
+        chain = clip_filter(target_w, target_h, target_fps, count, corrections[i] if links else [])
+        filter_parts.append(f"[{i}:v]{chain}[v{i}]")
     concat_inputs = "".join(f"[v{i}]" for i in range(len(clips)))
     filter_complex = (
         ";".join(filter_parts)

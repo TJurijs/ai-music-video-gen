@@ -1,40 +1,27 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, Film, Loader2, Sparkles, AlertCircle, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { assemblyElapsed, assemblyTime } from "@/lib/assemblyTime";
 import { hasVideoUpdates } from "@/lib/generationView";
-import { allVersionsCost } from "@/lib/planVersions";
+import { fmtCost } from "./generate/shared";
 import { assemblyRanges, contiguousDoneSequence } from "@/lib/sceneSequence";
 import type { Project, Scene, Song, ProjectCosts } from "@/lib/types";
-import YouTubePanel from "./YouTubePanel";
 
 export default function StepAssembleCell({
-  project, scenes, song, costs, versions, active,
+  project, scenes, song, costs, versions, combined, retryCosts, active,
 }: {
   project: Project;
   scenes: Scene[];
   song?: Song;
   costs?: ProjectCosts;
-  versions?: { id: number; name: string }[];
+  versions?: { id: number; name: string; total_usd: number; job_count: number }[];
+  combined: number | null;
+  retryCosts?: () => void;
   active: boolean;
 }) {
   const multiple = !!versions && versions.length > 1;
-  // Share the Studio cost cache. The page already refreshes the current version.
-  const otherVersions = versions?.filter(v => v.id !== project.id) ?? [];
-  const otherCosts = useQueries({
-    queries: otherVersions.map(({ id }) => ({
-      queryKey: ["costs", id],
-      queryFn: () => api.generation.getCosts(id),
-      enabled: active,
-      refetchInterval: 30000,
-    })),
-  });
-  const byVersion = new Map(otherVersions.map((v, i) => [v.id, otherCosts[i].data]));
-  byVersion.set(project.id, costs);
-  const combined = allVersionsCost(Array.from(byVersion.values()));
-  const unavailable = otherCosts.filter(query => query.isError);
 
   // Status query — polls every 3s while running, stops when terminal
   const status = useQuery({
@@ -136,19 +123,18 @@ export default function StepAssembleCell({
         <dl className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
           {versions.map(version => {
             const current = version.id === project.id;
-            const cost = byVersion.get(version.id);
             return <div key={version.id} className={`flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${current ? "border-accent/30 bg-accent/5 text-accent" : "border-white/5 bg-white/[0.03] text-zinc-300"}`}>
               <dt className="min-w-0 break-words">{version.name}{current && <span className="sr-only"> (current)</span>}</dt>
               <dd className="shrink-0 text-right">
-                {cost?.job_count === 0
+                {version.job_count === 0
                   ? <span className="text-zinc-400">No recorded costs</span>
-                  : <span className="font-mono font-medium tabular-nums">{cost ? fmtCost(cost.total_usd) : "—"}</span>}
+                  : <span className="font-mono font-medium tabular-nums">{fmtCost(version.total_usd)}</span>}
               </dd>
             </div>;
           })}
         </dl>
-        {unavailable.length > 0 && <p role="alert" className="mt-2 text-xs text-amber-300">
-          Some costs couldn’t be refreshed. <button className="underline" onClick={() => unavailable.forEach(query => query.refetch())}>Retry</button>
+        {retryCosts && <p role="alert" className="mt-2 text-xs text-amber-300">
+          Some costs couldn’t be refreshed. <button className="underline" onClick={retryCosts}>Retry</button>
         </p>}
       </section>}
 
@@ -202,10 +188,8 @@ export default function StepAssembleCell({
           onReassemble={() => assemble.mutate()}
           reassembling={assemble.isPending}
           canReassemble={!hasCompletedAfterGap}
-        >
-          {player => !isPartial && s.job_id ? <YouTubePanel key={s.job_id} assembly={s.job_id}
-            project={project} song={song} scenes={doneScenes} player={player} /> : null}
-        </AssembledVideoPanel>
+          active={active}
+        />
       ) : isRunning ? (
         <AssemblyRunningPanel key={s?.job_id} startedAt={s?.status === "running" ? s.started_at : null} />
       ) : (
@@ -273,7 +257,7 @@ function AssemblyRunningPanel({ startedAt }: { startedAt?: string | null }) {
 
 function AssembledVideoPanel({
   videoUrl, downloadUrl, completedAt, scenes, onReassemble, reassembling,
-  canReassemble, children,
+  canReassemble, active,
 }: {
   videoUrl: string;
   downloadUrl: string;
@@ -282,9 +266,10 @@ function AssembledVideoPanel({
   onReassemble: () => void;
   reassembling: boolean;
   canReassemble: boolean;
-  children?: (player: React.RefObject<HTMLVideoElement | null>) => React.ReactNode;
+  active: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => { if (!active) videoRef.current?.pause(); }, [active]);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -386,7 +371,6 @@ function AssembledVideoPanel({
           </button>
         </div>
       </div>
-      {children?.(videoRef)}
       <video
         ref={videoRef}
         key={videoUrl + cacheBuster}
@@ -593,13 +577,6 @@ function fmt(s: number) {
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
   return `${m}:${sec.toString().padStart(2, "0")}`;
-}
-
-function fmtCost(usd: number): string {
-  if (!usd) return "$0";
-  if (usd < 0.01) return `<$0.01`;
-  if (usd < 1) return `$${usd.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
-  return `$${usd.toFixed(2)}`;
 }
 
 function CostGroup({ title, entries }: {

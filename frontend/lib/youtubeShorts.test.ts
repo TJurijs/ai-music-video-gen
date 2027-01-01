@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { clockMs, cropGeometry, dragFocus, moveCut, parseMs, sameCut, shortPlaylist, shortTitle, trimCut } from "./youtubeShorts";
+import { clockMs, cropGeometry, dragFocus, moveCut, parseMs, releaseTitle, sameCut, shortPlaylist, trimCut } from "./youtubeShorts";
 
 describe("YouTube Shorts", () => {
   it("copies the current full video title and keeps credits even on fallback", () => {
     const title = "Я пришёл к старику берберу - Поэт | Official video";
-    expect(shortTitle(title, "Earlier", "Project")).toBe(title);
-    expect(shortTitle(undefined, title, "Project")).toBe(title);
-    expect(shortTitle(undefined, null, "A — B")).toBe("A — B");
-    expect(shortTitle(undefined, null, "a".repeat(110))).toHaveLength(100);
+    expect(releaseTitle(title, "Earlier", "Project")).toBe(title);
+    expect(releaseTitle(undefined, title, "Project")).toBe(title);
+    expect(releaseTitle(undefined, null, "A — B")).toBe("A — B");
+    expect(releaseTitle(undefined, null, "a".repeat(110))).toHaveLength(110);
   });
   it("moves the image in the drag direction within each frame", () => {
     expect(cropGeometry(16/9, "1:1").vertical).toBe(false);
@@ -33,6 +33,8 @@ describe("YouTube Shorts", () => {
     expect(moveCut(400, 30000, 12000, range)).toEqual({start_ms: 0, end_ms:12000, focus: 30, aspect_ratio: "4:5"});
     expect(trimCut(range, "start_ms", 42000, 126000).aspect_ratio).toBe("4:5");
     expect(sameCut(range, {...range, aspect_ratio:"9:16"})).toBe(false);
+    expect(sameCut(range, {...range, fit:true})).toBe(false);
+    expect(moveCut(2000,3000,6000,{...range,fit:true}).fit).toBe(true);
     expect(moveCut(-1000, 190000, 200000).end_ms).toBe(180000);
     expect(trimCut(range, "start_ms", 90000, 126000).start_ms).toBe(70000);
     expect(trimCut(range, "end_ms", 30000, 126000).end_ms).toBe(42000);

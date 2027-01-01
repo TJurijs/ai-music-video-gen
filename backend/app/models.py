@@ -53,6 +53,27 @@ class ProjectRepository(SQLModel, table=True):
     fingerprint: str
 
 
+class SunoVersion(SQLModel, table=True):
+    """Local songwriting history is independent of every project's audio."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    base: Optional[int] = Field(default=None, foreign_key="sunoversion.id")
+    note: str = ""
+    draft_json: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class SunoRun(SQLModel, table=True):
+    """One idempotent submission of an immutable song version."""
+    request_id: str = Field(primary_key=True)
+    version_id: int = Field(foreign_key="sunoversion.id", index=True)
+    workspace_id: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    first: Optional[str] = None
+    second: Optional[str] = None
+    kept_first: bool = False
+    kept_second: bool = False
+
+
 class Song(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
@@ -272,6 +293,27 @@ class ScenePromptVersion(SQLModel, table=True):
     scene: Optional["Scene"] = Relationship(back_populates="prompt_versions")
 
 
+class PlaylistLibrary(SQLModel, table=True):
+    """Last successful owner-only scan. No access tokens or raw post bodies."""
+    channel_id: str = Field(primary_key=True)
+    playlist_id: str
+    title: str
+    items: str
+    history: str
+    skipped: int = 0
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    storage_project: Optional[int] = Field(default=None, foreign_key="project.id", ondelete="SET NULL")
+
+
+class PlaylistDecision(SQLModel, table=True):
+    """The user's decisions survive scans and are scoped to a channel and destination."""
+    channel_id: str = Field(primary_key=True)
+    video_id: str = Field(primary_key=True)
+    account_id: str = Field(primary_key=True)
+    slot: str = Field(primary_key=True)
+    value: str
+
+
 class YouTubeUpload(SQLModel, table=True):
     """One upload per export. OAuth credentials never enter the project database."""
     assembly_id: int = Field(primary_key=True, foreign_key="generationjob.id", ondelete="CASCADE")
@@ -282,6 +324,8 @@ class YouTubeUpload(SQLModel, table=True):
     privacy: str
     video_id: Optional[str] = None
     message: Optional[str] = None
+    thumbnail_error: Optional[str] = None
+    failed_thumbnail_hash: Optional[str] = None
 
 
 class YouTubeShort(SQLModel, table=True):
@@ -300,17 +344,82 @@ class YouTubeShort(SQLModel, table=True):
     end_ms: int
     focus: int
     aspect_ratio: Optional[str] = "9:16"  # NULL on previews from before framing options.
+    fit: Optional[bool] = False  # Keep the entire picture over a blurred background.
+    imported: Optional[bool] = None  # Standalone MP4, with no known offset in the full video.
+    removed_video_id: Optional[str] = None  # Archived receipt, never an active upload or draft.
     status: str = "rendering"
     title: str = ""
     progress: int = 0
     privacy: str = "public"
     video_id: Optional[str] = None
     message: Optional[str] = None
+    thumbnail_error: Optional[str] = None
+    failed_thumbnail_hash: Optional[str] = None
     checksum: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class YouTubeThumbnailLimit(SQLModel, table=True):
+    """Last retry guidance shared by a channel's Shorts and full videos."""
+    channel_id: str = Field(primary_key=True)
+    retry_at: float  # UTC epoch seconds
+    source: str  # retry_after, estimate, legacy or daily_quota
+
+
+class PendingShortThumbnail(SQLModel, table=True):
+    """Keep the chosen image only until YouTube has processed the uploaded Short."""
+    short_id: str = Field(primary_key=True, foreign_key="youtubeshort.id", ondelete="CASCADE")
+    channel_id: str
+    video_id: str
+    mime: str
+    image: bytes
+    attempts: int = 0
+    check_after: float = 0
+
+
+class SocialVideo(SQLModel, table=True):
+    """Local preview shared between Instagram and TikTok."""
+    __table_args__ = (Index("uq_social_source", "assembly_id", "source", unique=True),)
+    id: str = Field(primary_key=True)
+    assembly_id: int = Field(foreign_key="generationjob.id", ondelete="CASCADE")
+    source: str  # full or the saved Short id
+    status: str = "rendering"
+    duration_ms: int = 0
+    size: int = 0
+    # Older, padded full previews have no dimensions and need rebuilding.
+    width: Optional[int] = None
+    height: Optional[int] = None
+    checksum: Optional[str] = None
+    message: Optional[str] = None
+
+
+class SocialPost(SQLModel, table=True):
+    __table_args__ = (
+        Index("uq_social_active_delivery", "video_id", "platform", "account_id", unique=True,
+              sqlite_where=text("status NOT IN ('failed', 'removed')")),
+    )
+    id: str = Field(primary_key=True)
+    video_id: str = Field(foreign_key="socialvideo.id", ondelete="CASCADE", index=True)
+    platform: str
+    account_id: str
+    username: str
+    caption: str
+    # Older TikTok receipts have no saved audience. Check the original post
+    # before offering its URL to a teaser on this account.
+    linkable: Optional[bool] = None
+    status: str = "uploading"
+    remote_id: Optional[str] = None
+    url: Optional[str] = None
+    message: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class GenerationJob(SQLModel, table=True):
+    @classmethod
+    def billable(cls):
+        # A local failure before provider submission carries no charge.
+        return (cls.status == "completed") | (cls.external_id != "")
+
     id: Optional[int] = Field(default=None, primary_key=True)
     project_id: int = Field(foreign_key="project.id", index=True)
     scene_id: Optional[int] = Field(

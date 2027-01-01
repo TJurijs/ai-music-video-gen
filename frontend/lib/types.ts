@@ -4,10 +4,12 @@ export type ProjectRepository = {
   state: "synced" | "changed" | "unverified";
 };
 
+export type PlanVersion = {id: number; name: string; scene_count: number; total_usd: number};
+
 export interface Project {
   has_repository?: boolean;
   cover_url?: string | null;
-  plan_versions?: {id: number; name: string; scene_count: number; scenes_done: number; cover_url?: string | null; has_repository?: boolean}[];
+  plan_versions?: (PlanVersion & {scenes_done: number; cover_url?: string | null; has_repository?: boolean})[];
   plan_version_root_id?: number | null;
   plan_version_name?: string | null;
   default_image_model?: string;

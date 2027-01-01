@@ -4,10 +4,13 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, CheckCircle2, ChevronRight, KeyRound, Loader2, LockKeyhole, RefreshCw, Upload, Youtube } from "lucide-react";
 import StudioMark from "@/components/studio/StudioMark";
+import SunoConnection from "@/components/studio/SunoConnection";
+import ZernioAccounts from "@/components/studio/ZernioAccounts";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { api, type ConnectionState, type KeyProvider } from "@/lib/api";
 
 const providers = {
+  zernio: { name: "Zernio", use: "Publish full videos and short clips to TikTok and Instagram", url: "https://zernio.com/dashboard/api-keys" },
   openrouter: { name: "OpenRouter", use: "Scene planning, prompt help, stills and video", url: "https://openrouter.ai/settings/keys" },
   fal: { name: "fal", use: "Transcription, audio sync and video generation", url: "https://fal.ai/dashboard/keys" },
 };
@@ -23,7 +26,7 @@ function useSave() {
     setNotice("");
     try {
       await action();
-      await Promise.all(["connections", "provider-keys", "preflight", "models"].map(key =>
+      await Promise.all(["connections", "provider-keys", "preflight", "models", "zernio"].map(key =>
         qc.invalidateQueries({ queryKey: [key] })));
       setNotice(success);
     } catch (e) {
@@ -32,6 +35,20 @@ function useSave() {
   }
   return { busy, run, feedback: error ? <p role="alert" className="text-xs text-red-300">{error}</p>
     : notice ? <p role="status" className="text-xs text-emerald-300">{notice}</p> : null };
+}
+
+function TikTokPause({paused}:{paused:boolean}) {
+  const {busy, run, feedback} = useSave();
+  return <div className="space-y-2 border-t border-white/10 p-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><h3 className="text-sm font-medium">TikTok publishing · {paused?"Paused":"Enabled"}</h3>
+        <p className="mt-1 text-xs text-zinc-400">Applies to all projects and the playlist library on this computer.</p></div>
+      <button className="studio-button" disabled={busy} onClick={()=>run(()=>api.social.pauseTikTok(!paused),
+        paused?"TikTok is available for new posts.":"TikTok publishing paused.")}>
+        {paused?"Resume TikTok":"Pause TikTok"}</button>
+    </div>
+    {feedback}
+  </div>;
 }
 
 function Status({ ready, label }: { ready: boolean; label: string }) {
@@ -194,7 +211,7 @@ function YouTubeRow({ state }: { state: ConnectionState["youtube"] }) {
     {result && <p role="alert" className="text-sm text-amber-300">{result}</p>}
     {switching && <p className="text-sm text-amber-200">A new desktop client is ready. Your current connection stays in place until Google confirms the switch.</p>}
     {configured && (!connected || switching) && <div className="flex flex-wrap items-center gap-4">
-      <p className="min-w-56 flex-1 text-[13px] leading-5 text-zinc-400">Google will ask for read access to identify your channel and permission to upload. You confirm each video in Export.</p>
+      <p className="min-w-56 flex-1 text-[13px] leading-5 text-zinc-400">Google will ask for read access to identify your channel and permission to upload. You confirm each video in Social Media.</p>
       <button disabled={busy} className="studio-primary" onClick={() => {
         setResult("");
         void run(async () => {
@@ -204,13 +221,13 @@ function YouTubeRow({ state }: { state: ConnectionState["youtube"] }) {
       }}>{busy && <Loader2 className="animate-spin" size={14}/>} {switching ? "Sign in to switch" : channel ? "Reconnect YouTube" : "Connect to YouTube"}</button>
       {switching && <button className="studio-button" disabled={busy} onClick={() => run(api.connections.cancelSwitch, "Kept your previous client.")}>Cancel switch</button>}
     </div>}
-    {connected && <p className="text-[13px] text-zinc-400">Choose Upload to YouTube in Export. Review visibility and confirm each upload there.</p>}
+    {connected && <p className="text-[13px] text-zinc-400">Open Social Media → YouTube to review visibility and confirm each upload.</p>}
     {connected && !switching && <div className="flex flex-wrap items-center gap-3 border-t border-white/10 pt-3">
       <div className="min-w-56 flex-1 text-[13px] text-zinc-400">
         <p className="mb-1 font-medium text-zinc-200">Playlists · {state.playlist_access ? "Enabled" : "Optional"}</p>
         {state.playlist_access
-          ? "Choose a playlist in Export. Public uploads preselect AI Music videos when your channel has exactly one playlist with that name."
-          : "Google requires broader YouTube editing access to add uploads to playlists. Studio uses it only for the playlist you confirm in Export. Sign in again with the same channel to enable it."}
+          ? "Choose a playlist in Social Media. Public uploads preselect AI Music videos when your channel has exactly one playlist with that name."
+          : "Google requires broader YouTube editing access to add uploads to playlists. Studio uses it only for the playlist you confirm in Social Media. Sign in again with the same channel to enable it."}
       </div>
       {!state.playlist_access && <button className="studio-button" disabled={busy} onClick={() => {
         setResult("");
@@ -275,6 +292,11 @@ function YouTubeRow({ state }: { state: ConnectionState["youtube"] }) {
 
 export default function ConnectionsPage() {
   const { data, isFetching, error, refetch } = useQuery({ queryKey: ["connections"], queryFn: api.connections.status, staleTime: 0 });
+  const ready = !!data;
+  useEffect(() => {
+    // The browser may have tried to jump to this section before the accounts loaded.
+    if (ready && window.location.hash) document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, [ready]);
   return <div className="min-h-screen">
     <header className="border-b border-white/10 bg-surface-1">
       <div className="workspace flex min-h-16 items-center gap-3 text-sm">
@@ -294,6 +316,7 @@ export default function ConnectionsPage() {
         <h2 className="studio-kicker mb-3">Local sign-in</h2>
         {data.chatgpt ? <ChatGPTRow state={data.chatgpt} /> :
           <p role="status" className="text-sm text-zinc-400">Refresh after restarting Studio to load the ChatGPT connection.</p>}
+        <SunoConnection/>
         <h2 className="studio-kicker mb-3 mt-7 flex items-center gap-2"><KeyRound size={14}/>Generation keys</h2>
         <section className="studio-panel divide-y divide-white/10">
           {(["openrouter", "fal"] as const).map(id => <KeyRow key={id} id={id} state={data.providers[id]} />)}
@@ -301,6 +324,11 @@ export default function ConnectionsPage() {
         <p className="mt-2 text-xs text-zinc-400">Status shows which key Studio will use. Saving a key makes no paid requests.</p>
         <h2 className="studio-kicker mb-3 mt-7">Publishing</h2>
         <YouTubeRow state={data.youtube} />
+        {data.providers.zernio && <section id="zernio" className="studio-panel mt-3 scroll-mt-24">
+          <KeyRow id="zernio" state={data.providers.zernio}/>
+          <TikTokPause paused={!!data.tiktok_paused}/>
+          <div className="border-t border-white/10 p-5"><ZernioAccounts source={data.providers.zernio.source}/></div>
+        </section>}
         <div className="mt-5 flex gap-2 text-xs leading-5 text-zinc-400"><LockKeyhole size={15} className="mt-0.5 shrink-0" />
           <p>{data.storage === "windows" ? "Windows encrypts saved credentials for your Windows account." : "Saved credentials use private files in your user configuration folder, without encryption."} Keys and Google tokens stay outside the repository and exported videos.</p>
         </div>

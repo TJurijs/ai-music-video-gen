@@ -15,6 +15,7 @@ class Media extends EventTarget {
   private source = "";
   set src(value: string) {
     this.source = value;
+    this.error = null;
     this.currentTime = 0;
     this.ended = false;
   }
@@ -23,12 +24,13 @@ class Media extends EventTarget {
   pause = vi.fn(() => { this.paused = true; });
 }
 
-function setup() {
+function setup(chained: number[] = []) {
   let tick: (() => void) | null = null;
   vi.stubGlobal("requestAnimationFrame", (fn: () => void) => { tick = fn; return 1; });
   vi.stubGlobal("cancelAnimationFrame", () => { tick = null; });
   const clips = [10, 12, 14].map(start => ({
-    scene: {order: start / 2} as Scene, start, end: start + 2, src: start + ".mp4",
+    scene: {id: start, order: start / 2, chain_from_prev: chained.includes(start)} as Scene,
+    start, end: start + 2, src: start + ".mp4",
   }));
   const [song, a, b] = [new Media(), new Media(), new Media()];
   const state = vi.fn(), index = vi.fn();
@@ -39,6 +41,41 @@ function setup() {
   return { song, a, b, controller, state, index, step: () => tick?.() };
 }
 afterEach(() => vi.unstubAllGlobals());
+
+it("preloads both sides of a linked cut and keeps unrelated takes direct", () => {
+  const { song, a, b, step } = setup([12]);
+  expect(a.getAttribute()).toBe("/api/scenes/10/autoplay?source=10.mp4");
+  expect(b.getAttribute()).toBe("/api/scenes/12/autoplay?source=12.mp4");
+  song.currentTime = 12;
+  step();
+  step();
+  expect(a.getAttribute()).toBe("14.mp4");
+  expect(song.play).toHaveBeenCalledTimes(1);
+  expect(song.pause).not.toHaveBeenCalled();
+});
+
+it("falls back once to the selected take when a matched preview fails", () => {
+  const { song, a, b, controller, state, step } = setup([10, 14]);
+  expect(a.getAttribute()).toBe("/api/scenes/10/autoplay?source=10.mp4");
+  expect(b.getAttribute()).toBe("/api/scenes/12/autoplay?source=12.mp4");
+  b.error = "stale";
+  step();
+  expect(b.getAttribute()).toBe("12.mp4");
+  expect(b.paused && b.muted).toBe(true);
+  song.currentTime = 12;
+  step();
+  expect(song.pause).not.toHaveBeenCalled();
+  controller.seek(14.5);
+  expect(a.getAttribute()).toBe("/api/scenes/14/autoplay?source=14.mp4");
+  a.error = "missing";
+  step();
+  expect(a.getAttribute()).toBe("14.mp4");
+  expect(a.currentTime).toBe(0.5);
+  expect(song.currentTime).toBe(14.5);
+  a.error = "missing";
+  step();
+  expect(state).toHaveBeenLastCalledWith("paused", expect.stringContaining("scene 7"));
+});
 
 it("preloads one muted picture, hands off on song time and stops cleanly", () => {
   const { song, a, b, controller, state, index, step } = setup();

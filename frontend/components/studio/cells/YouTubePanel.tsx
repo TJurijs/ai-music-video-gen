@@ -1,31 +1,30 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { ArrowUpRight, ChevronDown, Loader2, Youtube } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { api } from "@/lib/api";
-import type { Project, Scene, Song } from "@/lib/types";
-import { defaultPlaylist, initialAudience, initialVisibility, tagLength, youtubeLyrics, youtubeTags } from "@/lib/youtubeDefaults";
+import type { Scene } from "@/lib/types";
+import { defaultPlaylist, initialAudience, initialVisibility } from "@/lib/youtubeDefaults";
+import {withHashtags} from "@/lib/hashtags";
+import HashtagField, {type VideoHashtags} from "./VideoHashtags";
 import { useThumbnail, YouTubeThumbnail } from "./YouTubeThumbnails";
-import YouTubeShorts from "./YouTubeShorts";
+import { retryHint, useThumbnailLimit } from "../PublishingLimits";
 
-export default function YouTubePanel({ assembly, project, song, scenes, player }: {
-  assembly: number; project: Project; song?: Song; scenes: Scene[]; player: React.RefObject<HTMLVideoElement | null>;
+export default function YouTubePanel({ assembly, hashtags, title, setTitle, lyrics, scenes, player, thumbnail }: {
+  title: string; setTitle: (value: string) => void;
+  assembly: number; hashtags: VideoHashtags; lyrics: string; scenes: Scene[]; player: React.RefObject<HTMLVideoElement | null>;
+  thumbnail: ReturnType<typeof useThumbnail>;
 }) {
   const confirm = useConfirm();
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState(project.name.slice(0, 100));
-  const lyrics = useMemo(() => youtubeLyrics(song, scenes), [song, scenes]);
-  const suggestions = useMemo(() => youtubeTags(project, song, scenes, lyrics), [project, song, scenes, lyrics]);
+  const [open, setOpen] = useState(true);
   const [editedDescription, setDescription] = useState<string>();
-  const [editedTags, setTags] = useState<string>();
-  const description = editedDescription ?? lyrics;
-  const tags = editedTags ?? suggestions;
+  const body = editedDescription ?? lyrics;
+  const description = withHashtags(body, hashtags.tags, title);
   const [privacy, setPrivacy] = useState<string>(initialVisibility);
   const [audience, setAudience] = useState<string>(initialAudience);
   const [synthetic, setSynthetic] = useState(true);
-  const thumbnail = useThumbnail([project.id, project.created_at, assembly].join("/"));
   const connection = useQuery({ queryKey: ["connections"], queryFn: api.connections.status, refetchOnWindowFocus: "always" });
   const status = useQuery({
     queryKey: ["youtube-upload", assembly], queryFn: () => api.connections.uploadStatus(assembly),
@@ -39,6 +38,7 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
   const saved = status.data;
   const yt = connection.data?.youtube;
   const channel = yt?.issue ? null : yt?.channel;
+  const thumbnailLimit = useThumbnailLimit(channel?.id);
   const lists = useQuery({
     queryKey: ["youtube-playlists", channel?.id],
     queryFn: () => api.connections.playlists(channel!.id),
@@ -49,15 +49,14 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
   const options = yt?.playlist_access ? lists.data ?? [] : [];
   const playlist = options.find(p => p.id === (picked ?? defaultPlaylist(options, privacy)));
   const busy = publish.isPending || saved?.status === "running";
-  const tagList = tags.split(",").map(t => t.trim()).filter(Boolean);
-  const tagCount = tagLength(tagList);
   const bytes = new TextEncoder().encode(description).length;
   const invalid = !title.trim() ? "Add a video title."
+    : title.trim().length > 100 ? "Shorten the YouTube title to 100 characters or fewer."
     : yt?.playlist_access && lists.isPending ? "Loading playlists…"
     : picked && !playlist ? "Review the playlist selection before uploading."
     : /[<>]/.test(title + description) ? "Remove < and > from the title and description."
     : bytes > 5000 ? "Shorten the description to 5,000 bytes."
-    : tagCount > 500 ? "Shorten your tags to 500 characters." : "";
+    : hashtags.issue;
   const settings = <Link href="/connections#youtube" target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
     {channel ? "Manage connection" : "Connect to YouTube"}<ArrowUpRight size={13}/>
   </Link>;
@@ -78,7 +77,7 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
     })) return;
     const form = new FormData();
     form.set("metadata", JSON.stringify({
-      channel_id: channel.id, title: title.trim(), description, privacy, tags: tagList,
+      channel_id: channel.id, title: title.trim(), description, privacy, tags: hashtags.keywords,
       playlist_id: playlist?.id,
       made_for_kids: audience === "kids", synthetic, confirmed: true,
     }));
@@ -86,7 +85,7 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
     publish.mutate(form);
   }
 
-  return <section className="border-b border-white/10 bg-surface-1 px-3 py-2 text-[13px]">
+  return <section className="studio-panel p-4 text-[13px]">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <Youtube className="text-red-400" size={18} />
       {busy ? <>
@@ -113,32 +112,24 @@ export default function YouTubePanel({ assembly, project, song, scenes, player }
           <span className="ml-auto">{settings}</span>
         </>}
     </div>
-    {saved?.status === "completed" && saved.video_id && <YouTubeShorts assembly={assembly} parent={saved}
-      player={player} project={project} scenes={scenes} tags={suggestions} youtube={yt}/>}
     {!busy && saved?.video_id && <YouTubeThumbnail state={thumbnail} scenes={scenes} player={player} uploaded />}
     {saved?.message && <p role="status" className="mt-2 text-xs text-amber-300">{saved.message}</p>}
+    {thumbnailLimit.data && <p role="status" className="mt-2 text-xs text-amber-300">YouTube thumbnails limited · {retryHint(thumbnailLimit.data)}</p>}
     {publish.error && !saved?.video_id && !busy && <p role="alert" className="mt-2 text-xs text-red-300">{publish.error.message}</p>}
     {open && channel && !busy && !saved?.video_id && !connection.isError && !status.isError &&
-      <form className="mt-3 grid gap-5 border-t border-white/10 py-3 md:grid-cols-[1.4fr_1fr]" onSubmit={submit}>
+      <form className="mt-3 grid gap-4 border-t border-white/10 pt-4" onSubmit={submit}>
         <div className="min-w-0 space-y-3">
           <label className="block"><span className="studio-label">Video title · {title.length}/100</span>
             <input className="studio-input" required maxLength={100} value={title} onChange={e => setTitle(e.target.value)} />
           </label>
+          <HashtagField draft={hashtags}/>
           <div>
             <div className="studio-label flex items-center justify-between">
               <label htmlFor="yt-description">Description · {bytes}/5000 bytes</label>
-              {lyrics && (lyrics === description ? <span>From lyrics</span> :
+              {lyrics && (lyrics === body ? <span>From lyrics</span> :
                 <button type="button" className="text-accent" onClick={() => setDescription(undefined)}>Restore lyrics</button>)}
             </div>
-            <textarea id="yt-description" className="studio-input !h-32 py-2" value={description} onChange={e => setDescription(e.target.value)} placeholder="Song credits, links or notes" />
-          </div>
-          <div>
-            <div className="studio-label flex items-center justify-between">
-              <label htmlFor="yt-tags">Tags · {tagCount}/500</label>
-              {tags === suggestions ? <span>Suggested from song and story</span> :
-                <button type="button" className="text-accent" onClick={() => setTags(undefined)}>Restore suggestions</button>}
-            </div>
-            <textarea id="yt-tags" className="studio-input !h-20 py-2" value={tags} onChange={e => setTags(e.target.value)} placeholder="Separate tags with commas" />
+            <textarea id="yt-description" className="studio-input !h-32 py-2" value={body} onChange={e => setDescription(e.target.value)} placeholder="Song credits, links or notes" />
           </div>
         </div>
         <div className="min-w-0 space-y-4">

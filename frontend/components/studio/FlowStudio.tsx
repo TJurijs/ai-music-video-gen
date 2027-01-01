@@ -14,8 +14,11 @@ import StepCharactersCell from "./cells/StepCharactersCell";
 import StepPlanCell from "./cells/StepPlanCell";
 import StepGenerateCell from "./cells/StepGenerateCell";
 import StepAssembleCell from "./cells/StepAssembleCell";
+import StepSocialCell from "./cells/StepSocialCell";
 import { isSceneBusy, isVideoComplete } from "@/lib/generationView";
-import { songPosition, versionHref } from "@/lib/planVersions";
+import { allVersionsCost, songPosition, versionHref } from "@/lib/planVersions";
+import ProjectSpend from "./ProjectSpend";
+import { fmtCost } from "./cells/generate/shared";
 import { nextStep, stage } from "@/lib/studioWorkflow";
 import { archivedPortraits, hasEarlierPlanMedia } from "@/lib/projectMedia";
 import StudioMark from "./StudioMark";
@@ -42,6 +45,7 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
     queryKey: ["plan-versions", project.plan_version_root_id || project.id],
     queryFn: () => api.projects.listPlanVersions(project.id),
     refetchOnWindowFocus: true,
+    refetchInterval: 30000,
   });
   const [planBusy, setPlanBusy] = useState(false);
   const [newVersionRequest, setNewVersionRequest] = useState(0);
@@ -88,14 +92,23 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
   const overlappingCuts = orderedScenes.some((scene, index) => index > 0 && scene.audio_start < orderedScenes[index - 1].audio_end - 0.001);
   const hasContiguousOpening = orderedScenes.length > 0 && orderedScenes[0].status === "done" && !orderedScenes[0].video_timing_stale;
   const assembleStatus: CellStatus = hasContiguousOpening && !overlappingCuts ? "ready" : "locked";
+  const assembly = useQuery({
+    queryKey: ["assembly", project.id], queryFn: () => api.generation.assembleStatus(project.id),
+    refetchInterval: q => q.state.data?.status === "running" ? 3000 : 15000,
+    refetchOnWindowFocus: "always",
+  });
+  const rendered = assembly.data;
+  const ready = !!rendered?.url && !!rendered.job_id && rendered.status === "completed" &&
+    !rendered.partial && generateStatus === "complete" && assembleStatus !== "locked";
 
   const steps = [
     { id: stage.song, label: "Song", status: songStatus, draft: songDrafts },
     { id: stage.plan, label: "Scene plan", status: planStatus, draft: planDrafts, lockedNote: "Analyze a song first" },
     { id: stage.characters, label: "Characters", status: charactersStatus, draft: castDrafts, hint: "Optional recurring characters" },
     { id: stage.generate, label: "Generate", status: generateStatus, draft: sceneDrafts, lockedNote: "Create a scene plan first" },
-    { id: stage.export, label: "Export", status: assembleStatus,
+    { id: stage.export, label: "Assembly", status: ready ? "complete" : assembleStatus,
       lockedNote: overlappingCuts ? "Resolve overlapping scenes in the plan" : "Finish the first video to export" },
+    { id: stage.social, label: "Social Media", status: "ready", hint: "YouTube, TikTok and Instagram" },
   ];
   const recommendedStep = scenes.length
     ? generateStatus === "complete" && assembleStatus !== "locked" ? stage.export : stage.generate
@@ -122,10 +135,12 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  const next = nextStep(active, scenes.length > 0, planStatus !== "locked", assembleStatus !== "locked");
+  const next = nextStep(active, scenes.length > 0, planStatus !== "locked", assembleStatus !== "locked", ready);
   const skippingCast = active === stage.characters && next === stage.generate && !characters.length;
   const name = project.plan_version_name || "V1 · Original";
   const versionOptions = versions.data ?? [{ id: project.id, name, scene_count: scenes.length }];
+  const versionCosts = versions.data?.map(v => v.id === project.id && costs ? {...v, ...costs} : v);
+  const totalCost = allVersionsCost(versionCosts ?? []);
   const switchVersion = async (value: string) => {
     if (planBusy || project.scene_plan_claim) return;
     if (value === "new") {
@@ -182,18 +197,19 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
                   {songStatus === "complete" && <option value="new">+ New version…</option>}
                 </select>
               </label>}
-          {costs && costs.total_usd > 0 && <span className="hidden whitespace-nowrap text-xs text-zinc-400 md:block" title={`Recorded cost across ${costs.job_count} jobs in this version`}>{versionOptions.length > 1 ? "This version" : "Spent"} <strong className="ml-1 font-mono font-medium text-zinc-200">{fmtCost(costs.total_usd)}</strong></span>}
+          <ProjectSpend compact total={totalCost} current={versionOptions.length > 1
+            ? versionCosts?.find(v => v.id === project.id)?.total_usd : undefined}/>
           <div className="flex items-center gap-2"><ConnectionsLink fromProject /><ModelsButton project={project} scenes={scenes} />
           <ProjectDefaults project={project} scenes={scenes} onDirtyChange={setDefaultDrafts} preventApply={sceneDrafts || planDrafts} /></div>
         </div>
         <div className="border-t border-white/[.06]">
-          <nav aria-label="Project workflow" className="workspace flex items-stretch gap-1 sm:gap-5">
+          <nav aria-label="Project workflow" className="workspace flex items-stretch gap-1 overflow-x-auto lg:gap-4">
             {steps.map(({ id, label, status: state, draft, lockedNote, hint }) => {
               const selected = id === active;
               return <button key={label} type="button" onClick={() => openStep(id)} disabled={state === "locked"}
                 aria-current={selected ? "step" : undefined} aria-label={label + (state === "locked" ? " · " + lockedNote : "")}
                 title={state === "locked" ? lockedNote : hint ?? label}
-                className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap border-b-2 py-2 text-[11px] font-medium disabled:opacity-60 sm:flex-none sm:flex-row sm:gap-2 sm:px-2 sm:py-3 sm:text-[13px] ${selected ? "border-accent text-accent" : "border-transparent text-zinc-400 enabled:hover:text-zinc-100"}`}>
+                className={`flex shrink-0 flex-col items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-[11px] font-medium disabled:opacity-60 md:flex-row md:gap-2 md:px-2 md:py-3 md:text-[13px] ${selected ? "border-accent text-accent" : "border-transparent text-zinc-400 enabled:hover:text-zinc-100"}`}>
                 <span className={`grid h-5 w-5 place-items-center rounded-full text-[11px] ${selected ? "bg-accent text-black" : state === "complete" ? "bg-emerald-400/10 text-emerald-300" : "bg-white/[.06]"}`}>
                   {state === "running" ? <Loader2 className="h-3 w-3 animate-spin" /> : state === "locked" ? <LockKeyhole className="h-3 w-3"/> : state === "error" ? <AlertCircle className="h-3.5 w-3.5 text-rose-400"/> : state === "complete" && !selected ? <Check className="h-3.5 w-3.5" /> : id}
                 </span>{label}
@@ -280,15 +296,23 @@ export default function FlowStudio({ project, song, scenes, characters, jobs, co
 
         <Cell
           step={stage.export}
-          title="Export"
+          title="Assembly"
           subtitle={overlappingCuts ? "Overlapping takes can be downloaded individually in Generate Scenes" : hasContiguousOpening ? "Stitch scenes with audio and export the finished video" : "Finish the first scene’s video to unlock a preview export"}
           status={assembleStatus}
           expanded={active === stage.export}
         >
           <StepAssembleCell project={project} scenes={scenes} song={song} costs={costs}
-            versions={versions.data} active={active === stage.export} />
+            versions={versionCosts} combined={totalCost} active={active === stage.export}
+            retryCosts={versions.isError ? () => versions.refetch() : undefined} />
         </Cell>
 
+        <Cell step={stage.social} title="Social Media" status="ready"
+          expanded={active === stage.social}>
+          <StepSocialCell project={project} song={song} scenes={orderedScenes} active={active === stage.social}
+            status={assembly.isError ? "error" : rendered?.status} ready={ready} assembly={rendered?.job_id}
+            url={rendered?.url} onAssembly={() => openStep(assembleStatus === "locked" ? stage.generate : stage.export)}
+            canAssemble={assembleStatus !== "locked"} canGenerate={generateStatus !== "locked"} refresh={() => assembly.refetch()}/>
+        </Cell>
         {next && <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
           {active === stage.plan && !characters.length && <button className="studio-button" onClick={() => openStep(stage.generate)}>Skip characters</button>}
           <button className="studio-primary" onClick={() => openStep(next)}>{skippingCast ? "Skip to" : "Continue to"} {steps[next-1].label} <ChevronRight className="h-4 w-4" /></button>
@@ -424,13 +448,6 @@ function InlineError({ error }: { error: Error }) {
       {error.message}
     </p>
   );
-}
-
-function fmtCost(usd: number): string {
-  if (usd === 0) return "$0";
-  if (usd < 0.01) return `<$0.01`;
-  if (usd < 1) return `$${usd.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
-  return `$${usd.toFixed(2)}`;
 }
 
 function formatDuration(seconds: number) {

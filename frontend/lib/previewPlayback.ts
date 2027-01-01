@@ -11,6 +11,12 @@ export function createPreviewPlayback(
 ) {
   const start = clips[0].start;
   const end = clips[clips.length - 1].end;
+  // Assembly can adjust the outgoing framing as well as the incoming exposure.
+  // Only load the matched versions for shots touching a linked cut.
+  const sources = clips.map(({ scene, src }, i) =>
+    scene.chain_from_prev || clips[i + 1]?.scene.chain_from_prev
+      ? `/api/scenes/${scene.id}/autoplay?source=${encodeURIComponent(src)}`
+      : src);
   let index = -1;
   let visible = -1;
   let preload = false;
@@ -24,11 +30,21 @@ export function createPreviewPlayback(
     state = next;
   }
 
-  function load(video: HTMLVideoElement, clip: PreviewClip) {
-    if (video.getAttribute("src") !== clip.src) {
+  function load(video: HTMLVideoElement, position: number) {
+    if (video.getAttribute("src") !== sources[position]) {
       video.muted = true;
-      video.src = clip.src;
+      video.src = sources[position];
       video.playbackRate = 1;
+    }
+  }
+
+  function retryOriginal(video: HTMLVideoElement, position: number) {
+    // A take could change during playback, or a cached correction might fail.
+    // Retry the originally selected file once, including while preloading.
+    if (video.error && clips[position] && video.getAttribute("src") === sources[position]
+      && sources[position] !== clips[position].src) {
+      sources[position] = clips[position].src;
+      load(video, position);
     }
   }
 
@@ -63,8 +79,10 @@ export function createPreviewPlayback(
       index = target;
       preload = true;
       standby.pause();
-      load(video, clips[index]);
+      load(video, index);
     }
+    retryOriginal(video, index);
+    retryOriginal(standby, index + 1);
     if (song.error || video.error) {
       onIndex(index);
       stop("paused", song.error ? "Could not load the song." : `Could not load scene ${clips[index].scene.order}. Try reopening the preview.`);
@@ -87,9 +105,8 @@ export function createPreviewPlayback(
       } else if (preload && clips[index + 1]) {
         // After Replay cut the next video may still be parked mid-take.
         // Rewind it now, while it is hidden, instead of seeking at the cut.
-        const upcoming = clips[index + 1];
         preload = false;
-        if (standby.getAttribute("src") !== upcoming.src) load(standby, upcoming);
+        if (standby.getAttribute("src") !== sources[index + 1]) load(standby, index + 1);
         else {
           if (standby.currentTime > 0) standby.currentTime = 0;
           standby.playbackRate = 1;

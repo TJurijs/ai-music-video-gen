@@ -19,6 +19,8 @@ from app.services.generation_state import (
     release_stale_scene_claim,
 )
 from app.services.assembly import assemble_project
+from app.services import social_video
+from app.services.generation_service import _job_snapshot
 from app.services.youtube_shorts import active_short
 from app.services.provider_io import log_provider
 from app.services.media_files import storage_path_is_safe
@@ -353,6 +355,8 @@ async def trigger_assembly(
 
     if active_short(db, project_id):
         raise HTTPException(409, "Wait for the Short to finish before replacing this export.")
+    if social_video.active(db, project_id):
+        raise HTTPException(409, "Wait for the social video to finish before replacing this export.")
     if db.exec(select(YouTubeUpload).join(GenerationJob).where(
         GenerationJob.project_id == project_id, YouTubeUpload.status == "running",
     )).first():
@@ -369,6 +373,9 @@ async def trigger_assembly(
     db.add(job)
     try:
         db.flush()
+        if social_video.active(db, project_id):
+            db.rollback()
+            raise HTTPException(409, "Wait for the social video to finish before replacing this export.")
         if active_short(db, project_id):
             db.rollback()
             raise HTTPException(409, "Wait for the Short to finish before replacing this export.")
@@ -431,6 +438,7 @@ def get_assembly_status(project_id: int, db: Session = Depends(get_session)):
         "error": job.error,
         "started_at": _utc_iso(job.created_at),
         "completed_at": _utc_iso(job.completed_at),
+        "partial": bool(_job_snapshot(job).get("partial")),
         "job_id": job.id,
     }
 
@@ -469,7 +477,7 @@ def get_jobs(project_id: int, db: Session = Depends(get_session)):
 def get_project_costs(project_id: int, db: Session = Depends(get_session)):
     """Aggregate cost breakdown for a project."""
     jobs = db.exec(
-        select(GenerationJob).where(GenerationJob.project_id == project_id)
+        select(GenerationJob).where(GenerationJob.project_id == project_id, GenerationJob.billable())
     ).all()
 
     by_type: dict = {}
@@ -478,13 +486,6 @@ def get_project_costs(project_id: int, db: Session = Depends(get_session)):
     total = 0.0
 
     for j in jobs:
-        # A local job row is created before some provider calls. Failed jobs
-        # without an external handle were never confirmed as submitted and
-        # must not inflate the UI's "spent" total. Completed work and queued
-        # video jobs with provider IDs are billable attempts.
-        billable = j.status == "completed" or bool(j.external_id)
-        if not billable:
-            continue
         c = j.cost_usd or 0.0
         total += c
         by_type[j.job_type] = round(by_type.get(j.job_type, 0.0) + c, 4)
@@ -497,10 +498,7 @@ def get_project_costs(project_id: int, db: Session = Depends(get_session)):
         "by_type": by_type,
         "by_provider": by_provider,
         "by_scene": by_scene,
-        "job_count": sum(
-            1 for job in jobs
-            if job.status == "completed" or bool(job.external_id)
-        ),
+        "job_count": len(jobs),
     }
 
 

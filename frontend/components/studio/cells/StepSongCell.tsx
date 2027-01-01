@@ -7,6 +7,7 @@ import { api, type TimingMode } from "@/lib/api";
 import { useConfirm } from "@/components/ConfirmDialog";
 import type { Project, Song, TranscriptionWord, ThemeAnalysis } from "@/lib/types";
 import ModelTag from "../ModelTag";
+import SunoEditor from "../SunoEditor";
 
 const timingOptions = {
   scribe: { name: "Scribe v2", rate: 0.008, hint: "Detect words and voices in the original mix." },
@@ -77,6 +78,10 @@ export default function StepSongCell({ project, song, onDirtyChange }: { project
   if (!song) {
     return (
       <div className="space-y-4 pt-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <SunoEditor disabled={upload.isPending}/>
+          <span className="text-xs text-zinc-400">Write a new song with Suno or upload a recording below.</span>
+        </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <input
             aria-label="Song title"
@@ -198,6 +203,10 @@ export default function StepSongCell({ project, song, onDirtyChange }: { project
 
       {isReady && (
         <>
+          <div className="flex flex-wrap items-center gap-3">
+            <SunoEditor/>
+            <span className="text-xs text-zinc-400">Create a new song in Suno without replacing this track.</span>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Duration" value={fmt(song.duration ?? 0)} icon={<Music className="w-3 h-3" />} />
             <Stat label="Tempo" value={song.bpm == null ? "—" : `${Math.round(song.bpm)} BPM`} icon={<Activity className="w-3 h-3" />} />

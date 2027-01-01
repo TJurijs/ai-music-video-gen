@@ -38,6 +38,21 @@ describe("generation work selection", () => {
       expect(view.complete).toEqual([clip]);
     }
   });
+  it("offers a new motion prompt on a local edit of a generated take, excluding independent imports", () => {
+    const source = { ...rendered.assets![0], is_active: false };
+    const upload = { ...source, id: 9, is_active: true, model_used: "uploaded",
+      metadata_json: JSON.stringify({source_asset_id: source.id}) };
+    const edited = { ...rendered, assets: [source, upload] };
+    const view = generationView(project([edited]), models, []);
+    expect(view.updated).toEqual([edited]);
+    expect(view.videos).toEqual([]);
+    for (const clip of [
+      { ...edited, assets: [upload] },
+      { ...edited, assets: [source, { ...upload, metadata_json: "{}" }] },
+      { ...edited, assets: [source, { ...upload, metadata_json: "invalid" }] },
+      { ...edited, assets: [source, { ...upload, created_at: "2026-03-03T13:00:00" }] },
+    ]) expect(generationView(project([clip]), models, []).complete).toEqual([clip]);
+  });
   it("detects removal of the render's last frame and keeps running takes separate", () => {
     const clip = { ...rendered, prompt_versions: [], assets: [{ ...rendered.assets![0],
       metadata_json: JSON.stringify({ target_end_frame_used: true }) }] };

@@ -3,8 +3,8 @@ import type { ShortCut, ShortRatio } from "./api";
 export const maxShort = 180_000;
 export const minShort = 1_000;
 
-export function shortTitle(live: string | undefined, uploaded: string | null, project: string) {
-  return (live?.trim() || uploaded?.trim() || project.trim()).slice(0, 100);
+export function releaseTitle(live: string | undefined, uploaded: string | null | undefined, project: string) {
+  return live?.trim() || uploaded?.trim() || project.trim();
 }
 
 export const shortHeights = {"9:16": 1920, "3:4": 1440, "4:5": 1350, "1:1": 1080} satisfies Record<ShortRatio, number>;
@@ -46,10 +46,11 @@ export function parseMs(text: string) {
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(n)));
 
 export function moveCut(start: number, duration: number, total: number,
-  framing: Pick<ShortCut, "focus" | "aspect_ratio"> = {focus: 50, aspect_ratio: "9:16"}): ShortCut {
+  framing: Pick<ShortCut, "focus" | "aspect_ratio" | "fit"> = {focus: 50, aspect_ratio: "9:16"}): ShortCut {
   const length = clamp(duration, minShort, Math.min(total, maxShort));
   const start_ms = clamp(start, 0, total - length);
-  return { start_ms, end_ms: start_ms + length, focus: framing.focus, aspect_ratio: framing.aspect_ratio };
+  return { start_ms, end_ms: start_ms + length, focus: framing.focus, aspect_ratio: framing.aspect_ratio,
+    ...(framing.fit ? {fit:true} : {}) };
 }
 
 export function trimCut(cut: ShortCut, edge: "start_ms" | "end_ms", time: number, total: number): ShortCut {
@@ -60,5 +61,6 @@ export function trimCut(cut: ShortCut, edge: "start_ms" | "end_ms", time: number
 }
 
 export function sameCut(a: ShortCut, b: ShortCut) {
-  return a.start_ms === b.start_ms && a.end_ms === b.end_ms && a.focus === b.focus && a.aspect_ratio === b.aspect_ratio;
+  return a.start_ms === b.start_ms && a.end_ms === b.end_ms && a.focus === b.focus &&
+    a.aspect_ratio === b.aspect_ratio && !!a.fit === !!b.fit;
 }

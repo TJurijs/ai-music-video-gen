@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { allVersionsCost, positionInScene, sceneAtPosition, songPosition, versionHref } from "./planVersions";
+import { allVersionsCost, positionInScene, sceneAtPosition, selectedVersion, songPosition, versionHref } from "./planVersions";
+
+it("opens the last created version and preserves an explicit older choice", () => {
+  const versions = [{id: 6}, {id: 7}, {id: 9}];
+  expect(selectedVersion(versions)?.id).toBe(9);
+  expect(selectedVersion(versions, 6)?.id).toBe(6);
+  expect(selectedVersion(versions, 8)?.id).toBe(9);
+  expect(selectedVersion([])).toBeUndefined();
+});
 
 describe("export costs", () => {
   it("counts each version once, including versions with no recorded charges", () => {

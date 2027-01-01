@@ -4,8 +4,9 @@ from sqlalchemy import event
 from sqlmodel import Session
 
 from app.config import settings
-from app.models import Character, CharacterAsset, Project, Scene, SceneAsset, ScenePromptVersion, SceneReference, Song
-from app.routers.projects import get_project, list_projects
+from app.models import Character, CharacterAsset, GenerationJob, Project, Scene, SceneAsset, ScenePromptVersion, SceneReference, Song
+from app.routers.projects import get_project, list_plan_versions, list_projects
+from app.routers.generation import get_project_costs
 from app.routers.scenes import list_scenes
 
 
@@ -70,7 +71,7 @@ def test_project_list_counts_with_fixed_query_count(test_engine):
         assert empty["scene_count"] == empty["song_count"] == empty["scenes_done"] == 0
         assert empty["cover_url"] is None
         assert empty["plan_versions"] == [{
-            "id": empty["id"], "name": "V1 · Original", "scene_count": 0, "scenes_done": 0, "cover_url": None,
+            "id": empty["id"], "name": "V1 · Original", "scene_count": 0, "scenes_done": 0, "cover_url": None, "total_usd": 0,
         }]
 
 
@@ -106,6 +107,12 @@ def test_project_cards_keep_covers_and_counts_specific_to_each_version(test_engi
         add(test_id, 1, root / "missing.png", ending, "done")
         add(full_id, 1, outside)
         add(full_id, 2, still)
+        for pid, status, external_id, cost in [
+            (original_id, "completed", None, 1.50), (original_id, "failed", "paid-retry", 0.12),
+            (original_id, "failed", None, 25), (original_id, "running", "", 25),
+            (full_id, "running", "paid", 2.01349),
+        ]:
+            db.add(GenerationJob(project_id=pid, job_type="video", status=status, external_id=external_id, cost_usd=cost))
         db.commit()
         other = seed_project(db, "Other", 2)
 
@@ -117,12 +124,16 @@ def test_project_cards_keep_covers_and_counts_specific_to_each_version(test_engi
         assert (card["song_count"], card["scene_count"], card["scenes_done"]) == (2, 2, 1)
         assert card["cover_url"] == "http://studio.local/storage/still.png"
         assert card["plan_versions"] == [
-            {"id": original_id, "name": "V1 · Original", "scene_count": 2, "scenes_done": 1, "cover_url": card["cover_url"]},
-            {"id": test_id, "name": "Test", "scene_count": 1, "scenes_done": 1,
+            {"id": original_id, "name": "V1 · Original", "scene_count": 2, "scenes_done": 1, "cover_url": card["cover_url"], "total_usd": 1.62},
+            {"id": test_id, "name": "Test", "scene_count": 1, "scenes_done": 1, "total_usd": 0,
              "cover_url": f"http://studio.local/storage/last.jpg?v={int(ending.stat().st_mtime)}"},
-            {"id": full_id, "name": "Full", "scene_count": 2, "scenes_done": 0, "cover_url": card["cover_url"]},
-            {"id": empty_id, "name": "Empty", "scene_count": 0, "scenes_done": 0, "cover_url": None},
+            {"id": full_id, "name": "Full", "scene_count": 2, "scenes_done": 0, "cover_url": card["cover_url"], "total_usd": 2.0135},
+            {"id": empty_id, "name": "Empty", "scene_count": 0, "scenes_done": 0, "cover_url": None, "total_usd": 0},
         ]
+        versions = list_plan_versions(full_id, db)
+        assert [v["job_count"] for v in versions] == [2, 0, 1, 0]
+        for v, summary in zip(versions, card["plan_versions"], strict=True):
+            assert v["total_usd"] == summary["total_usd"] == get_project_costs(v["id"], db)["total_usd"]
 
 
 def test_project_histories_are_batched_and_do_not_leak_between_projects(test_engine):

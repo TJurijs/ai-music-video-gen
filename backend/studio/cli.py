@@ -8,7 +8,7 @@ import sys
 from types import MethodType
 from typing import Literal, get_args, get_origin
 
-from . import actions, visuals  # noqa: F401 — register the shared commands
+from . import actions, songwriter, visuals  # noqa: F401 — register the shared commands
 from .core import ACTIONS, Studio, StudioError
 
 

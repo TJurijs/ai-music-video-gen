@@ -1,4 +1,4 @@
-"""Conservative, export-only correction of small jumps at linked scene cuts."""
+"""Conservative correction of small jumps at linked cuts in autoplay and export."""
 
 import logging
 import math

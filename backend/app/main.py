@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import os
 import re
 import sys
@@ -6,7 +7,7 @@ import sys
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from app.services import chatgpt
+from app.services import chatgpt, social_status, youtube_thumbnails
 
 from app.database import create_db_and_tables
 from app.config import settings
@@ -37,11 +38,20 @@ async def lifespan(app: FastAPI):
     create_db_and_tables()
     os.makedirs(settings.storage_dir, exist_ok=True)
     _apply_schema_migrations()
-    from app.database import ensure_integrity_indexes
+    from app.database import engine, ensure_integrity_indexes
     ensure_integrity_indexes()
     _backfill_portrait_descriptions()
     _reset_zombie_scenes()
-    yield
+    monitor = asyncio.create_task(social_status.follow_uploads(engine, connections.publishing_key))
+    covers = asyncio.create_task(youtube_thumbnails.follow_uploads(engine))
+    try:
+        yield
+    finally:
+        monitor.cancel()
+        covers.cancel()
+        for task in (monitor, covers):
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 def _apply_schema_migrations():
@@ -260,7 +270,7 @@ def _reset_zombie_scenes():
     from datetime import datetime
     from sqlmodel import Session, select, or_, and_
     from app.database import engine as _engine
-    from app.models import Character, GenerationJob, Project, Scene, Song, YouTubeShort, YouTubeUpload
+    from app.models import Character, GenerationJob, Project, Scene, Song, YouTubeShort, YouTubeUpload, SocialVideo, SocialPost
     from app.services.generation_service import _job_snapshot
 
     transient = {"generating_image", "generating_video"}
@@ -364,6 +374,15 @@ def _reset_zombie_scenes():
             db.add(job)
             failed_jobs += 1
 
+        interrupted_videos = db.exec(select(SocialVideo).where(SocialVideo.status == "rendering")).all()
+        for video in interrupted_videos:
+            video.status, video.message = "failed", "Studio restarted. Prepare the preview again."
+        interrupted_posts = db.exec(select(SocialPost).where(SocialPost.status.in_(["uploading", "submitting"]))).all()
+        for post in interrupted_posts:
+            if post.status == "submitting":
+                post.status, post.message = "unknown", "Studio restarted during submission. Check Zernio for this post."
+            else:
+                post.status, post.message = "failed", "Transfer interrupted before publishing. Review and retry."
         interrupted_uploads = db.exec(select(YouTubeUpload).where(YouTubeUpload.status == "running")).all()
         for upload in interrupted_uploads:
             upload.status = "failed"
@@ -425,6 +444,8 @@ def _reset_zombie_scenes():
             stuck
             or claimed
             or failed_jobs
+            or interrupted_videos
+            or interrupted_posts
             or interrupted_uploads
             or interrupted_shorts
             or interrupted_songs

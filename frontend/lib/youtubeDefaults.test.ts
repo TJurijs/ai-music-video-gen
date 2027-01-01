@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Scene, Song } from "./types";
-import { defaultPlaylist, initialAudience, initialVisibility, savedThumbnail, sceneMatches, tagLength, youtubeLyrics, youtubeTags } from "./youtubeDefaults";
+import { defaultPlaylist, initialAudience, initialVisibility, savedThumbnail, sceneMatches, tagLength, thumbnailAction, thumbnailChanged, youtubeLyrics, youtubeTags } from "./youtubeDefaults";
 
 const project = { name: "Metro Remix", style: "cinematic", story_seed: "Two strangers sing a duet" } as Project;
 const song = { title: "Имя твоё", lyrics: "Имя твоё — Любовь.\nИмя твоё — Прощай." } as Song;
@@ -25,6 +25,24 @@ describe("YouTube export", () => {
     expect(savedThumbnail({ file })).toBe(file);
     expect(savedThumbnail({ files: [] })).toBeNull();
     expect(savedThumbnail()).toBeNull();
+  });
+  it("only offers YouTube updates for a new selection, including the first frame", async () => {
+    const saved = {file: new File(["old"], "saved.jpg"), frameMs: 0};
+    expect(await thumbnailChanged(saved, saved)).toBe(false);
+    expect(await thumbnailChanged(saved, {file: null})).toBe(false);
+    expect(await thumbnailChanged(saved, {file: new File(["recaptured"], "frame.jpg"), frameMs: 0})).toBe(false);
+    expect(await thumbnailChanged(saved, {file: new File(["old"], "renamed.jpg")})).toBe(false);
+    expect(await thumbnailChanged(saved, {file: new File(["new"], "saved.jpg"), frameMs: 1200})).toBe(true);
+    expect(await thumbnailChanged({file: null}, saved)).toBe(true);
+  });
+  it("offers a manual retry only for the exact failed cover after reopening a video", async () => {
+    const saved = {file: new File(["abc"], "frame.jpg"), frameMs: 0};
+    const failedHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    expect(await thumbnailAction(saved, saved, failedHash)).toBe("retry");
+    expect(await thumbnailAction(saved, saved, null)).toBeNull();
+    expect(await thumbnailAction(saved, saved, "different")).toBeNull();
+    expect(await thumbnailAction(saved, {file:null}, failedHash)).toBeNull();
+    expect(await thumbnailAction(saved, {file:new File(["xyz"], "frame.jpg")}, failedHash)).toBe("update");
   });
   it("uses the lyrics before transcription or scene fallbacks, without analysis errors", () => {
     expect(youtubeLyrics({ ...song, lyrics: song.lyrics + "\n\n[Analysis error: debug]" }, [scene])).toBe(song.lyrics);

@@ -27,7 +27,7 @@ async function capture(video: HTMLVideoElement, name: string) {
 }
 
 export default function VideoFramePicker({ scenes, src, start, onChoose, onClose }: {
-  scenes: Scene[]; src: string; start: number; onChoose: (file: File) => void; onClose: () => void;
+  scenes: Scene[]; src: string; start: number; onChoose: (file: File, frameMs:number) => void; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const player = useRef<HTMLVideoElement>(null);
@@ -56,9 +56,12 @@ export default function VideoFramePicker({ scenes, src, start, onChoose, onClose
     setSaving(true);
     setError("");
     try {
-      const stamp = clock(player.current.currentTime).replace(":", "-");
-      const file = await capture(player.current, "thumbnail-" + stamp + ".jpg");
-      if (dialog.current?.open) onChoose(file);
+      const v=player.current;
+      v.pause();
+      const ms=Math.max(0, Math.min(Math.round(v.currentTime*1000),Math.floor(v.duration*1000)-1));
+      const stamp = clock(ms/1000).replace(":", "-");
+      const file = await capture(v, "thumbnail-" + stamp + ".jpg");
+      if (dialog.current?.open) onChoose(file,ms);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not capture this frame.");
       setSaving(false);
@@ -70,10 +73,10 @@ export default function VideoFramePicker({ scenes, src, start, onChoose, onClose
       <h3 className="font-semibold">Thumbnail · Find a frame</h3>
       <button type="button" className="studio-button" aria-label="Close frame picker" onClick={onClose}><X size={15}/></button>
     </div>
-    <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
+    <div className={scenes.length ? "grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]" : "grid"}>
       <div className="min-w-0">
-        <video ref={player} crossOrigin="anonymous" src={src} controls playsInline muted preload="auto" aria-label="Preview the assembled video"
-          className="mx-auto aspect-video max-h-[54vh] w-full rounded-lg bg-black object-contain"
+        <video ref={player} crossOrigin="anonymous" src={src} controls playsInline muted preload="auto" aria-label="Thumbnail preview"
+          className="mx-auto h-[54vh] w-full rounded-lg bg-black object-contain"
           onLoadedMetadata={e => { setDuration(e.currentTarget.duration); if (start) seek(start); }}
           onTimeUpdate={e => setTime(e.currentTarget.currentTime)}
           onSeeking={() => setReady(false)}
@@ -90,7 +93,7 @@ export default function VideoFramePicker({ scenes, src, start, onChoose, onClose
         </div>
         {error && <p role="alert" className="mt-2 text-xs text-amber-300">{error}</p>}
       </div>
-      <div className="flex min-h-0 flex-col gap-2">
+      {!!scenes.length && <div className="flex min-h-0 flex-col gap-2">
         <input type="search" aria-label="Search scenes and lyrics" className="studio-input shrink-0" value={query} onChange={e => setQuery(e.target.value)}
           placeholder="Scene number, lyrics or action" onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} />
         <div className="max-h-44 space-y-1 overflow-y-auto md:h-0 md:max-h-none md:grow">
@@ -103,7 +106,7 @@ export default function VideoFramePicker({ scenes, src, start, onChoose, onClose
             </button>)}
           {!matches.length && <p className="py-2 text-xs text-zinc-400">No matches. Try a lyric or scene number.</p>}
         </div>
-      </div>
+      </div>}
     </div>
   </dialog>;
 }
