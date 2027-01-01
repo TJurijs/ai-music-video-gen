@@ -5,9 +5,9 @@ export PYTHONUTF8=1
 export PYTHONUNBUFFERED=1
 export BACKEND_URL=http://127.0.0.1:8010
 
-reload_args=()
+backend_args=(--host 127.0.0.1 --port 8010 --timeout-graceful-shutdown 300)
 if [[ "${1:-}" == "--reload" ]]; then
-  reload_args=(--reload)
+  backend_args+=(--reload)
 elif [[ $# -gt 0 ]]; then
   echo "Usage: ./start.sh [--reload]" >&2
   exit 2
@@ -43,7 +43,7 @@ fi
 
 REQUIREMENTS_FILE="$BACKEND_DIR/requirements.txt"
 REQUIREMENTS_MARKER="$VENV_DIR/.requirements.sha256"
-REQUIREMENTS_HASH="$($VENV_PYTHON -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$REQUIREMENTS_FILE")"
+REQUIREMENTS_HASH="$("$VENV_PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$REQUIREMENTS_FILE")"
 INSTALLED_REQUIREMENTS_HASH=""
 if [[ -f "$REQUIREMENTS_MARKER" ]]; then
   INSTALLED_REQUIREMENTS_HASH="$(tr -d '\r\n' < "$REQUIREMENTS_MARKER")"
@@ -57,7 +57,7 @@ fi
 PACKAGE_LOCK="$FRONTEND_DIR/package-lock.json"
 NODE_MODULES="$FRONTEND_DIR/node_modules"
 PACKAGE_MARKER="$NODE_MODULES/.package-lock.sha256"
-PACKAGE_HASH="$($VENV_PYTHON -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$PACKAGE_LOCK")"
+PACKAGE_HASH="$("$VENV_PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$PACKAGE_LOCK")"
 INSTALLED_PACKAGE_HASH=""
 if [[ -f "$PACKAGE_MARKER" ]]; then
   INSTALLED_PACKAGE_HASH="$(tr -d '\r\n' < "$PACKAGE_MARKER")"
@@ -91,12 +91,11 @@ echo "Frontend: http://localhost:3000"
 echo "Backend:  http://localhost:8010"
 echo "API docs: http://localhost:8010/docs"
 echo "Press Ctrl+C to stop both services."
-if [[ ${#reload_args[@]} -gt 0 ]]; then
+if [[ $# -gt 0 ]]; then
   echo "Development reload is enabled. Code changes can interrupt generation." >&2
 fi
 
-(cd "$BACKEND_DIR" && exec "$VENV_PYTHON" -m uvicorn app.main:app \
-  --host 127.0.0.1 --port 8010 "${reload_args[@]}" --timeout-graceful-shutdown 300) &
+(cd "$BACKEND_DIR" && exec "$VENV_PYTHON" -m uvicorn app.main:app "${backend_args[@]}") &
 backend_pid=$!
 
 (cd "$FRONTEND_DIR" && exec npm run dev) &

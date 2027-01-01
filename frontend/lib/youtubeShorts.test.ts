@@ -3,7 +3,7 @@ import { clockMs, cropGeometry, dragFocus, moveCut, parseMs, releaseTitle, sameC
 
 describe("YouTube Shorts", () => {
   it("copies the current full video title and keeps credits even on fallback", () => {
-    const title = "Я пришёл к старику берберу - Поэт | Official video";
+    const title = "За окном мерцают фонари - Поэт | Official video";
     expect(releaseTitle(title, "Earlier", "Project")).toBe(title);
     expect(releaseTitle(undefined, title, "Project")).toBe(title);
     expect(releaseTitle(undefined, null, "A — B")).toBe("A — B");

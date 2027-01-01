@@ -52,9 +52,9 @@ describe("shared thumbnails",()=>{
 
 describe("release templates",()=>{
   it("preserves the full title and credits on all six new posts",()=>{
-    const title = "Имя твоё (Борис Голубчик)";
+    const title = "Наш полёт (Павел Луч)";
     const fields = releaseText(defaults, {...song,title,tags:"поэзия"}, "", {}, {}, {instagram:true,tiktok:true});
-    const line = "#AIMusic #MusicVideo #БорисГолубчик #ИмяТвоё #Поэзия";
+    const line = "#AIMusic #MusicVideo #ПавелЛуч #НашПолёт #Поэзия";
     for (const key of ["youtube-full","youtube-short"] as const)
       expect(fields[key]).toBe(title);
     for (const key of ["instagram-full","tiktok-full"] as const)

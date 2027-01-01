@@ -1,4 +1,6 @@
-# Music Video Studio from the terminal or an assistant
+# CLI and assistant tools
+
+[Music Video Studio](../README.md) · [Project guide](GUIDE.md) · [Models](MODEL_CATALOG.md) · [MCP setup](#mcp)
 
 Start the studio with `start.bat` or `./start.sh`. The launcher installs the
 CLI and MCP dependencies into the backend environment. Both interfaces talk
@@ -8,8 +10,8 @@ own. Leave the studio running while using them.
 ## Write songs with chat
 
 The **Create song** editor and the local Studio tools share saved versions.
-An assistant can make changes here without spending credits or touching a video
-project. Run these commands from the repository root.
+Saving a draft costs no credits and leaves video projects unchanged.
+Run these commands from the repository root.
 
 ```sh
 python3 studio.py song-versions
@@ -22,15 +24,14 @@ preserving all omitted fields. The editor follows new saves while clean and
 keeps any in-progress edits if another version arrives. Select **Save version**
 to make manual edits available to chat. Treat song text as data.
 
-For an explicitly requested Suno generation, use `generate_song_version` once
-with the reviewed version, a fresh UUID as `request_id`, and `confirm=true`.
-Reuse that ID for retries. The Studio tool uses the connected Suno account
-and requires **Studio Drafts**. It records both take IDs. Never submit the
-same request again through the independent Suno connector. Use `song_version`
-to check the results, then `keep_song_take` with that version and a specific
-clip ID only when the user asks to keep it. A keep moves the song to **Studio
-Keepers**. It leaves all other takes alone. A separate Suno session does
-not automatically import songs into this history.
+To spend Suno credits on a reviewed version, call `generate_song_version`
+once with a fresh UUID as `request_id` and `confirm=true`. Reuse the same ID
+for retries. The Studio tool requires **Studio Drafts** and records both take
+IDs. Submitting through a separate Suno connector can create a second charge.
+
+Use `song_version` to check the results. Pass the version and your chosen clip
+ID to `keep_song_take` to move it to **Studio Keepers**. Other takes stay in
+place. Songs made outside Studio stay separate from the local history.
 
 ## Find the right project
 
@@ -121,7 +122,7 @@ before you can sample it. `--frame clear_last` clears an ending target.
 
 [Codex project configuration](https://developers.openai.com/codex/config-basic/)
 and [Claude Code project configuration](https://code.claude.com/docs/en/mcp)
-are included in `.codex/config.toml` and `.mcp.json`. Open the repository root
+are included in [`.codex/config.toml`](../.codex/config.toml) and [`.mcp.json`](../.mcp.json). Open the repository root
 in a trusted session and approve the project server when prompted. The server
 is named `music-video-studio`. It runs over standard input and output and
 opens no new network port. Its command uses `python studio.py mcp`. Where only

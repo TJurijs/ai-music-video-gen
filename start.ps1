@@ -69,7 +69,7 @@ if (-not (Test-Path -LiteralPath $nodeModulesDir -PathType Container) -or $packa
     Write-Host "Installing frontend dependencies..." -ForegroundColor Cyan
     Push-Location $frontendDir
     try {
-        npm ci
+        npm.cmd ci
         Assert-NativeSuccess "Frontend dependency installation"
         Set-Content -LiteralPath $packageMarker -Value $packageHash -Encoding ascii
     }

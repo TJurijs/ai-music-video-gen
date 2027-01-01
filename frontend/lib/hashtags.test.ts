@@ -5,11 +5,11 @@ import {initialCaption} from "./social";
 
 describe("social hashtags",()=>{
   it.each([
-    ["Из Седьмой Северной элегии - Ахматова", "", "#Ахматова #Элегия #Поэзия"],
-    ["Одиночество — Бродский.", "стихи", "#Бродский #Одиночество #Поэзия"],
-    ["Я пришёл к старику берберу - Полозкова", "поэзия", "#Полозкова #ЯПришёлКСтарикуБерберу #Поэзия"],
-    ["Имя твоё (Борис Голубчик)", "поэзия", "#БорисГолубчик #ИмяТвоё #Поэзия"],
-    ["Lines Inscribed Upon a Cup Formed from a Skull - Lord Byron", "English poetry", "#LordByron #Skull #Poetry"],
+    ["Из вечерней элегии - Соснова", "", "#Соснова #Элегия #Поэзия"],
+    ["Сумерки — Листьев.", "стихи", "#Листьев #Сумерки #Поэзия"],
+    ["За окном мерцают фонари - Ланская", "поэзия", "#Ланская #ЗаОкномМерцаютФонари #Поэзия"],
+    ["Наш полёт (Павел Луч)", "поэзия", "#ПавелЛуч #НашПолёт #Поэзия"],
+    ["The Long Road Through the Valley into Summer - James Birch", "English poetry", "#JamesBirch #Summer #Poetry"],
     ["River Light by June Moss", "english poetry", "#JuneMoss #RiverLight #Poetry"],
     ["Sea | Poem by Sara Teasdale", "", "#SaraTeasdale #Sea #Poetry"],
     ["Morning (Poem by: Emily Bell)", "", "#EmilyBell #Morning #Poetry"],

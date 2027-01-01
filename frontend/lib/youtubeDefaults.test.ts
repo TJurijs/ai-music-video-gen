@@ -3,8 +3,8 @@ import type { Project, Scene, Song } from "./types";
 import { defaultPlaylist, initialAudience, initialVisibility, savedThumbnail, sceneMatches, tagLength, thumbnailAction, thumbnailChanged, youtubeLyrics, youtubeTags } from "./youtubeDefaults";
 
 const project = { name: "Metro Remix", style: "cinematic", story_seed: "Two strangers sing a duet" } as Project;
-const song = { title: "Имя твоё", lyrics: "Имя твоё — Любовь.\nИмя твоё — Прощай." } as Song;
-const scene = { order: 4, lyrics_segment: "Имя твоё", description: "An empty train", video_prompt: "He reads a book" } as Scene;
+const song = { title: "Наш полёт", lyrics: "Наш полёт.\nЛюбовь в облаках." } as Song;
+const scene = { order: 4, lyrics_segment: "Наш полёт", description: "An empty train", video_prompt: "He reads a book" } as Scene;
 
 describe("YouTube export", () => {
   it("only preselects a unique AI Music videos playlist for public uploads", () => {
@@ -48,7 +48,7 @@ describe("YouTube export", () => {
     expect(youtubeLyrics({ ...song, lyrics: song.lyrics + "\n\n[Analysis error: debug]" }, [scene])).toBe(song.lyrics);
     const words = [{ word: "Hello", start: 1, end: 2 }, { word: "there", start: 3.2, end: 4 }];
     expect(youtubeLyrics({ ...song, lyrics: undefined, transcription_json: JSON.stringify(words) }, [scene])).toBe("Hello\nthere");
-    expect(youtubeLyrics({ ...song, lyrics: undefined, transcription_json: "invalid" }, [scene])).toBe("Имя твоё");
+    expect(youtubeLyrics({ ...song, lyrics: undefined, transcription_json: "invalid" }, [scene])).toBe("Наш полёт");
     expect(youtubeLyrics(undefined, [])).toBe("");
   });
   it("builds editable local suggestions from song language, subject and style", () => {
@@ -72,7 +72,7 @@ describe("YouTube export", () => {
     expect(youtubeTags({ ...project, style: "jazz" }, { ...song, title: "Jazz" }, [], "").split(", ")).not.toContain("jazz");
   });
   it("finds scenes by exact number, lyric spelling and action", () => {
-    for (const q of ["4", "#4", "ТВОЕ", "твоё", "book", "train", ""]) expect(sceneMatches(scene, q)).toBe(true);
+    for (const q of ["4", "#4", "ПОЛЕТ", "полёт", "book", "train", ""]) expect(sceneMatches(scene, q)).toBe(true);
     expect(sceneMatches(scene, "44")).toBe(false);
     expect(sceneMatches(scene, "unknown")).toBe(false);
   });

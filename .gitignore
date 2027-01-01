@@ -5,12 +5,8 @@
 # ─── Secrets ─────────────────────────────────────────────────
 # Anything containing real API keys MUST stay out of the repo.
 .env
-.env.md
-.env.local
-.env.*.local
-backend/.env
-frontend/.env
-frontend/.env.local
+.env.*
+!/backend/.env.example
 client_secret*.json
 desktop-client.json
 *.dpapi
@@ -34,6 +30,10 @@ storage/
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
 
 # ─── Python ──────────────────────────────────────────────────
 __pycache__/
@@ -57,6 +57,7 @@ pip-delete-this-directory.txt
 # ─── Node / Next.js ──────────────────────────────────────────
 node_modules/
 .next/
+/frontend/next-env.d.ts
 out/
 dist/
 build/
@@ -84,26 +85,24 @@ desktop.ini
 # and any default export out of the application repository.
 /private-workspaces/
 /studio-project/
-# `.claude/settings.json` and `launch.json` are SHARED config (project-
-# wide permissions + Claude Code Preview launch definitions). Keep them
-# in the repo so a fresh clone works. Only the local overrides and
-# session logs are per-machine.
-.claude/settings.local.json
-.claude/*.log
-.claude/projects/
-.claude/cache/
+# Keep local permissions, launch settings and historical working notes private.
+/.claude/
+/CLAUDE.md
+/HANDOFF.md
+/AUDIT.md
+/docs/VIDEO_MODEL_USAGE_AUDIT.md
+/docs/VIDEO_MODELS_2026_12.md
+/docs/REFACTOR_REVIEW.md
+/AI-Music-Video-Studio.pptx
+/build_pptx.py
 
 # ─── OS / temp ───────────────────────────────────────────────
 *.tmp
 *.bak
 *.orig
 *.rej
-*.swp
 .directory
 $RECYCLE.BIN/
 
-# ─── Misc large reference files ──────────────────────────────
-# OpenRouter's docs YAML — contains example API key strings that trip
-# GitHub's secret scanner (false positive, but blocks pushes). Download
-# fresh from openrouter.ai if you need to reference the spec locally.
+# ─── Local provider specifications ────────────────────────────
 openrouter-openapi.yaml
